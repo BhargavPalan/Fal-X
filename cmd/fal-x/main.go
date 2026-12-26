@@ -42,7 +42,7 @@ var commands = []command{
 	{"exploit", "run a gated exploit module (not built yet)", runExploit},
 	{"session", "session tracking and evidence collection (not built yet)", runSession},
 	{"report", "render findings as markdown, JSON, or SARIF", runReport},
-	{"serve", "run the HTTP API (not built yet)", runServe},
+	{"serve", "serve the graph and findings over a read-only HTTP API", runServe},
 	{"migrate", "apply, roll back, or inspect database migrations", runMigrate},
 	{"version", "print version information", runVersion},
 }

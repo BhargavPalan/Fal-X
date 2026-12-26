@@ -62,7 +62,7 @@ func matchRun(ctx context.Context, db *store.DB, slug string, limit int) error {
 	}
 
 	if sum.Observations == 0 {
-		fmt.Println("no software was observed on any asset; scan something with FALX_DSN set, or run: fal-x assets import --from <run directory>")
+		fmt.Println("no software was observed on any asset; run: fal-x scan <target>")
 		return nil
 	}
 	logging.Ok("read %d sighting(s) of %d product(s); %d match(es) on %d asset(s)",

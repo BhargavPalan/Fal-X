@@ -146,4 +146,3 @@ func notBuilt(cmd string) error {
 
 func runExploit(_ context.Context, _ []string) error { return notBuilt("exploit") }
 func runSession(_ context.Context, _ []string) error { return notBuilt("session") }
-func runServe(_ context.Context, _ []string) error   { return notBuilt("serve") }

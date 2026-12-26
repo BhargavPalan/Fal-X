@@ -12,13 +12,11 @@ import (
 // ResolveWithin joins rel onto dir and returns the real path of the result,
 // refusing anything that lands outside dir.
 //
-// A run directory is a portable bundle: reports are meant to be handed to someone
-// else, and `assets import --from` and `report --run` accept a directory from
-// anywhere. Archive extraction preserves symlinks, so a crafted bundle can place a
-// symlink where an artifact belongs and make the tool read any file the operator
-// can read, then put its contents into a report or the database. rel is always a
-// fixed name, so path traversal with ".." is not the risk; a link standing at that
-// name is.
+// A directory from someone else is untrusted: archive extraction preserves
+// symlinks, so a crafted bundle can place a symlink where an artifact belongs and
+// make the tool read any file the operator can read, then put its contents into a
+// report or the database. rel is always a fixed name, so path traversal with ".."
+// is not the risk; a link standing at that name is.
 //
 // Every link along the way is resolved, not just the last component, so a symlink
 // standing in for a whole stage folder is caught too. The root is resolved as well,

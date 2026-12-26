@@ -60,7 +60,7 @@ func TestVersionJSON(t *testing.T) {
 // planning stage a feature belonged to, which is the project plan leaking into the
 // product. The words checked for below are the ones that gave it away.
 func TestStubsSayOnlyThatTheyAreNotAvailable(t *testing.T) {
-	for _, name := range []string{"exploit", "session", "serve"} {
+	for _, name := range []string{"exploit", "session"} {
 		err := runSubcommand(t, name, nil)
 		if exitCode(err) != logging.StatusUsage {
 			t.Errorf("%s: exit %d, want %d", name, exitCode(err), logging.StatusUsage)

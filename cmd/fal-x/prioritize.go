@@ -78,35 +78,46 @@ func runPrioritize(ctx context.Context, args []string) error {
 	return printRanked(ranked, total, *explain)
 }
 
-// rankedJSON is the machine-readable form: every score with the reasons behind it.
-func rankedJSON(ranked []prioritize.Ranked) ([]byte, error) {
-	type reason struct {
-		Signal string `json:"signal"`
-		Points int    `json:"points"`
-		Detail string `json:"detail"`
-	}
-	type item struct {
-		Rank     int      `json:"rank"`
-		Source   string   `json:"source"`
-		Score    int      `json:"score"`
-		Decision string   `json:"decision"`
-		Asset    string   `json:"asset"`
-		Kind     string   `json:"kind"`
-		Severity string   `json:"severity"`
-		Template string   `json:"template"`
-		CVE      string   `json:"cve,omitempty"`
-		Why      []reason `json:"why"`
-	}
-	items := make([]item, 0, len(ranked))
+// reasonJSON is one attributed score contribution in machine-readable form.
+type reasonJSON struct {
+	Signal string `json:"signal"`
+	Points int    `json:"points"`
+	Detail string `json:"detail"`
+}
+
+// rankedItem is one ranked finding in machine-readable form, shared by the
+// prioritize and report JSON/SARIF outputs.
+type rankedItem struct {
+	Rank     int          `json:"rank"`
+	Source   string       `json:"source"`
+	Score    int          `json:"score"`
+	Decision string       `json:"decision"`
+	Asset    string       `json:"asset"`
+	Kind     string       `json:"kind"`
+	Severity string       `json:"severity"`
+	Template string       `json:"template"`
+	CVE      string       `json:"cve,omitempty"`
+	Why      []reasonJSON `json:"why"`
+}
+
+// buildRankedItems converts ranked findings into their machine-readable form: every
+// score with the reasons behind it.
+func buildRankedItems(ranked []prioritize.Ranked) []rankedItem {
+	items := make([]rankedItem, 0, len(ranked))
 	for i, r := range ranked {
-		it := item{Rank: i + 1, Source: r.Source, Score: r.Result.Score, Decision: r.Result.Decision, Asset: r.Asset,
+		it := rankedItem{Rank: i + 1, Source: r.Source, Score: r.Result.Score, Decision: r.Result.Decision, Asset: r.Asset,
 			Kind: r.Kind, Severity: r.Finding.Severity, Template: r.Finding.Template, CVE: r.Finding.CVE}
 		for _, w := range r.Result.Why {
-			it.Why = append(it.Why, reason{w.Signal, w.Points, w.Detail})
+			it.Why = append(it.Why, reasonJSON{w.Signal, w.Points, w.Detail})
 		}
 		items = append(items, it)
 	}
-	b, err := json.MarshalIndent(items, "", "  ")
+	return items
+}
+
+// rankedJSON is the machine-readable form: every score with the reasons behind it.
+func rankedJSON(ranked []prioritize.Ranked) ([]byte, error) {
+	b, err := json.MarshalIndent(buildRankedItems(ranked), "", "  ")
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +127,7 @@ func rankedJSON(ranked []prioritize.Ranked) ([]byte, error) {
 // printRanked writes the terminal table; total is the count before --top trimmed it.
 func printRanked(ranked []prioritize.Ranked, total int, explain bool) error {
 	if total == 0 {
-		fmt.Println("no findings stored; scan with FALX_DSN set, or run: fal-x assets import --from <run directory>")
+		fmt.Println("no findings stored; run: fal-x scan <target>")
 		return nil
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)

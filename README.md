@@ -38,11 +38,38 @@ shown, what to do first.
 The engine is self-driving: a new entity is fed back in automatically, so one seed
 unfolds into the whole reachable estate, bounded only by the brake.
 
+## Installation
+
+Prebuilt binaries for Linux, macOS and Windows (amd64/arm64) are published on
+the [Releases](https://github.com/BhargavPalan/Fal-X/releases) page with
+checksums and an SBOM.
+
+To build from source you need the Go toolchain version named in `go.mod`:
+
+```sh
+git clone https://github.com/BhargavPalan/Fal-X.git
+cd Fal-X
+make build-binary        # produces bin/fal-x
+```
+
+or, if you already have Go set up:
+
+```sh
+go install github.com/BhargavPalan/Fal-X/cmd/fal-x@latest
+```
+
+Fal-X itself is a single static binary. Postgres 16 is the only external
+service it needs; the shell-out tools and premium API keys are optional and
+are used only when installed or configured.
+
 ## Quick start
 
 ```sh
-# 1. Point at a Postgres 16 database and apply the schema.
+# 0. Start the development Postgres (or point FALX_DSN at your own Postgres 16).
+docker compose up -d
 export FALX_DSN="postgres://falx:falx@127.0.0.1:5432/falx?sslmode=disable"
+
+# 1. Apply the schema.
 fal-x migrate up
 
 # 2. Scan a target you are authorized to test.
@@ -54,7 +81,11 @@ fal-x match                       # software → CVE matches
 fal-x prioritize                  # ranked findings, with the score derived
 fal-x paths --explain             # attack paths from a seed to a crown jewel
 fal-x report                      # a markdown attack-surface report
+fal-x report --format sarif --out fal-x.sarif   # or json, for tooling
 ```
+
+`fal-x report --format md|json|sarif` renders the same snapshot for a reader,
+a script, or a code-scanning/SARIF consumer.
 
 A second scan of the same target shows what moved: `fal-x diff --since 24h` lists what
 is new, gone or changed, and `fal-x monitor <seed…> --interval 6h` re-scans on a
@@ -88,10 +119,17 @@ fal-x monitor  <seed…> [--interval 6h] [--webhook url]   re-scan on a schedule
 fal-x verify                     re-check reported exposures against the live target
 fal-x paths    [--explain] [--chokes] | blast <key>   attack paths and choke points
 fal-x report   [--format md|json|sarif]  render the findings
+fal-x serve    [--addr 127.0.0.1:8080] [--org slug]  read-only HTTP API
 fal-x intel    sync | enrich | status | show <cve> | search <text>
 fal-x migrate  up | down | status
 fal-x version
 ```
+
+`fal-x serve` exposes the graph and ranked findings over a read-only HTTP API
+for one organization: `GET /healthz`, `GET /api/v1/report`, `GET
+/api/v1/findings` and `GET /api/v1/assets`. It has no authentication and binds
+to localhost by default; put it behind an authenticating proxy before exposing
+it beyond the local machine.
 
 Run `fal-x <command> --help` for a command's flags. Exit status follows the usual
 contract: `0` ok, `1` runtime failure, `2` usage error.
@@ -161,7 +199,22 @@ go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
 The database-backed tests are skipped unless `FALX_TEST_DSN` points at a Postgres
 instance; run them with `go test ./... -race -p 1` against one (they share a
-database and serialise on an advisory lock).
+database and serialise on an advisory lock). They never read `FALX_DSN` or
+`DATABASE_URL`, because the migration tests roll the schema back to zero - point
+`FALX_TEST_DSN` at a throwaway database, never at your working one.
+`make test-short` (`go test -short`) skips every database test even when
+`FALX_TEST_DSN` is set.
+
+## Contributing
+
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the
+development setup, the verification gate and what a good pull request looks
+like. Security issues in Fal-X itself should follow
+[SECURITY.md](SECURITY.md) rather than a public issue.
+
+If you are reporting a bug, include the output of `fal-x version` and the exact
+command that failed, and remove real target data, hostnames and credentials
+before posting logs or report files.
 
 ## Layout
 

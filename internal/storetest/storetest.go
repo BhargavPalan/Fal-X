@@ -21,6 +21,9 @@ const lockID = 7263001
 // no DSN is set, so the unit tests still run without a database.
 func NewTestDB(t *testing.T) *store.DB {
 	t.Helper()
+	if testing.Short() {
+		t.Skip("skipping database integration test in short mode")
+	}
 	dsn := strings.TrimSpace(os.Getenv("FALX_TEST_DSN"))
 	if dsn == "" {
 		t.Skip("set FALX_TEST_DSN to run database integration tests")

@@ -70,20 +70,47 @@ func TestChecksumNormalisesLineEndings(t *testing.T) {
 	}
 }
 
+// integrationDSN is the opt-in switch for database-backed tests.
+//
+// Only FALX_TEST_DSN is consulted, never FALX_DSN/DATABASE_URL: those point at the
+// operator's real database, and the migration tests roll the schema back to zero.
+// A test run must therefore never pick them up implicitly.
+func integrationDSN() string {
+	return strings.TrimSpace(os.Getenv("FALX_TEST_DSN"))
+}
+
 // testDSN returns the DSN for integration tests, or skips.
 //
 // Integration tests are opt-in through FALX_TEST_DSN so `go test ./...` works
-// on a machine with no Postgres. The CI job sets it.
+// on a machine with no Postgres. The CI job sets it. Short mode never touches a
+// database, so `go test -short ./...` is safe even where FALX_TEST_DSN is set.
 func testDSN(t *testing.T) string {
 	t.Helper()
-	if v := strings.TrimSpace(os.Getenv("FALX_TEST_DSN")); v != "" {
-		return v
+	if testing.Short() {
+		t.Skip("skipping database integration test in short mode")
 	}
-	if v := DSNFromEnv(); v != "" {
+	if v := integrationDSN(); v != "" {
 		return v
 	}
 	t.Skip("set FALX_TEST_DSN to run database integration tests")
 	return ""
+}
+
+// TestIntegrationDSNIsExplicitOptIn pins that a developer's FALX_DSN (which may point
+// at a real database) never enables the destructive migration tests. Only
+// FALX_TEST_DSN opts in.
+func TestIntegrationDSNIsExplicitOptIn(t *testing.T) {
+	t.Setenv("FALX_TEST_DSN", "")
+	t.Setenv("FALX_DSN", "postgres://falx:falx@127.0.0.1:5432/production?sslmode=disable")
+	t.Setenv("DATABASE_URL", "postgres://falx:falx@127.0.0.1:5432/production?sslmode=disable")
+	t.Setenv("PGDSN", "postgres://falx:falx@127.0.0.1:5432/production?sslmode=disable")
+	if got := integrationDSN(); got != "" {
+		t.Errorf("integrationDSN() = %q with only FALX_DSN/DATABASE_URL set, want empty", got)
+	}
+	t.Setenv("FALX_TEST_DSN", " postgres://falx:falx@127.0.0.1:5432/falx_test?sslmode=disable ")
+	if got, want := integrationDSN(), "postgres://falx:falx@127.0.0.1:5432/falx_test?sslmode=disable"; got != want {
+		t.Errorf("integrationDSN() = %q, want %q", got, want)
+	}
 }
 
 // newTestDB opens a connection and confirms the server actually serves a
@@ -101,8 +128,8 @@ func newTestDB(t *testing.T) *DB {
 
 	// Go runs test packages in parallel and they share this one database, while
 	// some tests here tear the whole schema down. Hold a database-wide advisory
-	// lock for the life of the test so nothing else (internal/asset's tests take
-	// the same key) runs against a schema that is being dropped.
+	// lock for the life of the test so nothing else runs against a schema that is
+	// being dropped.
 	lock, err := db.SQL().Conn(ctx)
 	if err != nil {
 		t.Fatalf("lock connection: %v", err)
@@ -117,8 +144,8 @@ func newTestDB(t *testing.T) *DB {
 	return db
 }
 
-// testLockKey is the advisory lock every database test takes. It is repeated in
-// internal/asset's tests, which must use the same value.
+// testLockKey is the advisory lock every database test takes. internal/storetest
+// takes the same value for the same reason.
 const testLockKey = 7263001
 
 // TestMigrateAppliesAndRollsBack is the schema gate: every migration

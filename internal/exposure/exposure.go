@@ -166,10 +166,24 @@ var takeoverFingerprints = map[string]string{
 
 // TakeoverProvider returns the service a CNAME target belongs to when it is a known
 // takeover-prone platform, or an empty string.
+//
+// Dotted suffixes match only at a label boundary, so a name that merely contains
+// "github.io" (for example github.io.example.com) is not flagged. A dotless entry
+// such as "s3-website" matches a label prefix, which covers the regional bucket
+// hostnames like s3-website-us-east-1.amazonaws.com.
 func TakeoverProvider(cname string) string {
 	c := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(cname), "."))
+	labels := strings.Split(c, ".")
 	for suffix, provider := range takeoverFingerprints {
-		if c == suffix || strings.HasSuffix(c, "."+suffix) || strings.Contains(c, suffix) {
+		if !strings.Contains(suffix, ".") {
+			for _, label := range labels {
+				if strings.HasPrefix(label, suffix) {
+					return provider
+				}
+			}
+			continue
+		}
+		if c == suffix || strings.HasSuffix(c, "."+suffix) {
 			return provider
 		}
 	}

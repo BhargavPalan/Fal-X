@@ -15,12 +15,17 @@ import (
 
 func TestTakeoverProvider(t *testing.T) {
 	cases := map[string]string{
-		"myorg.github.io":             "GitHub Pages",
-		"abandoned.herokuapp.com":     "Heroku",
-		"bucket.s3.amazonaws.com":     "Amazon S3",
-		"x.blob.core.windows.net":     "Azure Blob Storage",
-		"nothing-special.example.com": "",
-		"":                            "",
+		"myorg.github.io":                           "GitHub Pages",
+		"MYORG.GITHUB.IO.":                          "GitHub Pages",
+		"abandoned.herokuapp.com":                   "Heroku",
+		"bucket.s3.amazonaws.com":                   "Amazon S3",
+		"bucket.s3-website-us-east-1.amazonaws.com": "Amazon S3",
+		"x.blob.core.windows.net":                   "Azure Blob Storage",
+		"nothing-special.example.com":               "",
+		"github.io.example.com":                     "",
+		"myorg.github.io.example.com":               "",
+		"s3.amazonaws.com.example.com":              "",
+		"":                                          "",
 	}
 	for cname, want := range cases {
 		if got := TakeoverProvider(cname); got != want {
