@@ -15,9 +15,13 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"time"
+
+	"github.com/BhargavPalan/Fal-X/internal/sources"
 )
 
 // maxToolOutput bounds a tool's captured stdout so a runaway tool cannot exhaust
@@ -41,12 +45,19 @@ var defaultRunner Runner = execRunner{timeout: 5 * time.Minute}
 // Run executes name with args (never through a shell) and returns stdout bounded by
 // maxToolOutput.
 func (r execRunner) Run(ctx context.Context, name string, args []string, stdin []byte) ([]byte, error) {
-	if r.timeout > 0 {
+	timeout := r.timeout
+	if envTimeout := sources.EnvFromContext(ctx).ToolTimeout; envTimeout > 0 {
+		timeout = envTimeout
+	}
+	if timeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, r.timeout)
+		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
+	if env := sources.EnvFromContext(ctx); len(env.Vars) > 0 {
+		cmd.Env = childEnv(os.Environ(), env.Vars)
+	}
 	if len(stdin) > 0 {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -60,6 +71,29 @@ func (r execRunner) Run(ctx context.Context, name string, args []string, stdin [
 		return nil, fmt.Errorf("pdtools: run %s: %w", name, err)
 	}
 	return out.Bytes(), nil
+}
+
+// childEnv merges credential-file variables into the inherited environment for a
+// child tool. The process environment wins when both define the same name, and the
+// result is deterministic so it is easy to test and inspect.
+func childEnv(base []string, overlay map[string]string) []string {
+	present := map[string]bool{}
+	for _, kv := range base {
+		if k, _, ok := strings.Cut(kv, "="); ok {
+			present[k] = true
+		}
+	}
+	var extra []string
+	for k := range overlay {
+		if !present[k] {
+			extra = append(extra, k)
+		}
+	}
+	sort.Strings(extra)
+	for _, k := range extra {
+		base = append(base, k+"="+overlay[k])
+	}
+	return base
 }
 
 // limitedWriter discards everything past n bytes, so stdout cannot grow without
@@ -89,6 +123,28 @@ func (l *limitedWriter) Write(p []byte) (int, error) {
 	// draining the child's stdout. Bytes past the cap are discarded by design, not
 	// short-written.
 	return len(p), nil
+}
+
+// authArgs turns the run's auth headers into repeated -H flags understood by
+// httpx, katana and nuclei, so an authenticated scan reaches the same pages
+// through external tools as it does through the native probes.
+func authArgs(ctx context.Context) []string {
+	env := sources.EnvFromContext(ctx)
+	if env.Auth == nil || len(env.Auth.Headers) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(env.Auth.Headers))
+	for k, v := range env.Auth.Headers {
+		if strings.TrimSpace(k) != "" && v != "" {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	args := make([]string, 0, len(keys)*2)
+	for _, k := range keys {
+		args = append(args, "-H", k+": "+env.Auth.Headers[k])
+	}
+	return args
 }
 
 // available reports whether a tool is on PATH.

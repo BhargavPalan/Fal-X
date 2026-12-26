@@ -67,6 +67,12 @@ func (c *Censys) Collect(ctx context.Context, in graph.Entity, sink sources.Sink
 				Port        int    `json:"port"`
 				ServiceName string `json:"service_name"`
 				Certificate string `json:"certificate"`
+				Software    []struct {
+					Vendor  string `json:"vendor"`
+					Product string `json:"product"`
+					Version string `json:"version"`
+					CPE     string `json:"cpe"`
+				} `json:"software"`
 			} `json:"services"`
 		} `json:"result"`
 	}
@@ -83,6 +89,14 @@ func (c *Censys) Collect(ctx context.Context, in graph.Entity, sink sources.Sink
 		sink.Fact(svc, "port", strconv.Itoa(s.Port), 0.9)
 		if s.ServiceName != "" {
 			sink.Fact(svc, "service", strings.ToLower(s.ServiceName), 0.8)
+		}
+		for _, sw := range s.Software {
+			if prod := strings.TrimSpace(sw.Product + " " + sw.Version); prod != "" {
+				sink.Fact(svc, "tech", prod, 0.8)
+			}
+			if cpe := strings.TrimSpace(sw.CPE); cpe != "" {
+				sink.Fact(svc, "cpe", cpe, 0.8)
+			}
 		}
 		if fp := strings.TrimSpace(s.Certificate); fp != "" {
 			ce := sink.Entity(graph.TypeCertificate, strings.ToLower(fp), fp)

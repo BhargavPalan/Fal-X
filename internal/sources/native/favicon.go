@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
-	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -26,14 +25,14 @@ type Favicon struct {
 
 // NewFavicon returns a favicon source with a bounded client.
 func NewFavicon() *Favicon {
-	return &Favicon{Client: &http.Client{Timeout: 10 * time.Second}}
+	return &Favicon{Client: newProbeClient(10 * time.Second)}
 }
 
 // Capability marks the source active, consuming a host.
 func (f *Favicon) Capability() sources.Capability {
 	return sources.Capability{
 		Name:     "native/favicon",
-		Consumes: []graph.EntityType{graph.TypeHost},
+		Consumes: []graph.EntityType{graph.TypeHost, graph.TypeIP},
 		Produces: []graph.EntityType{},
 		Passive:  false,
 		Cost:     1,

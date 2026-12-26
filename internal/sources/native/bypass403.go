@@ -23,10 +23,9 @@ type Bypass403 struct {
 // NewBypass403 returns the prober with a client that does not follow redirects, so a
 // 403 -> 30x -> 200 chain is not mistaken for a bypass.
 func NewBypass403() *Bypass403 {
-	return &Bypass403{Client: &http.Client{
-		Timeout:       10 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	c := newProbeClient(10 * time.Second)
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &Bypass403{Client: c}
 }
 
 // Capability marks it active, consuming a URL and producing findings.

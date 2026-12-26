@@ -115,7 +115,10 @@ var exposureWeight = map[string]int{
 	"leaked_secret": 30, "takeover": 25, "exposed_git": 20, "exposed_env": 20,
 	"open_bucket": 20, "origin_exposed": 15, "zone_transfer": 15, "exposed_secret": 25,
 	"access_control_bypass": 15, "dangling_cname": 12, "cors_reflect_credentials": 12,
-	"graphql_introspection": 8, "breach": 8, "exposed_api_spec": 5, "email_spoofable": 5,
+	"exposed_sourcemap": 12, "cors_wildcard_credentials": 12, "exposed_svn": 10,
+	"cors_reflect": 8, "cors_null": 8, "graphql_introspection": 8, "breach": 8,
+	"exposed_actuator": 12, "exposed_status": 6, "phpinfo": 6, "exposed_api_spec": 5,
+	"email_spoofable": 5, "exposed_dsstore": 3,
 }
 
 // isJewel reports whether a node is worth reaching.

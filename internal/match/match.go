@@ -38,6 +38,9 @@ type Summary struct {
 	Matches map[string]int
 	// Assets is how many assets have at least one match.
 	Assets int
+	// CPEData reports whether any vulnerable CPE data is loaded at all, so a caller
+	// can tell "nothing matched" from "the NVD product data has never been synced".
+	CPEData bool
 }
 
 // Total is the number of stored matches.
@@ -83,6 +86,9 @@ func Run(ctx context.Context, tx *sql.Tx, orgID int64) (Summary, error) {
 		guess: map[string][]Product{}, conds: map[Product]map[string][]string{},
 	}
 	sum := Summary{Matches: map[string]int{}}
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM cve_cpe WHERE vulnerable)").Scan(&sum.CPEData); err != nil {
+		return sum, fmt.Errorf("match: check CPE data: %w", err)
+	}
 
 	evidence, err := store.ListEvidence(ctx, tx)
 	if err != nil {
@@ -128,12 +134,20 @@ func Run(ctx context.Context, tx *sql.Tx, orgID int64) (Summary, error) {
 	return sum, nil
 }
 
-// sightings reads every observation and resolves it to a product, once per asset,
-// product and version.
+// sightings reads every observation, including direct CPEs, and resolves each to a
+// product once per asset, product and version. A non-empty version beats an empty
+// one for the same asset and product, so a CPE or server banner adds detail rather
+// than being shadowed by a bare product name.
 func (m *matcher) sightings(evidence []store.Evidence) ([]sighting, error) {
-	var out []sighting
-	seen := map[string]bool{}
+	var all []sighting
 	for _, e := range evidence {
+		if e.Key == "cpe" {
+			if p, ver, ok := ParseCPE(e.Value); ok {
+				sw := Software{Name: p.Vendor + " " + p.Product, Version: ver, Evidence: e.Value}
+				all = append(all, sighting{assetID: e.AssetID, sw: sw, prod: p, exact: true})
+			}
+			continue
+		}
 		for _, sw := range Observations(e.Key, e.Value) {
 			if sw.Name == "" {
 				continue
@@ -149,14 +163,33 @@ func (m *matcher) sightings(evidence []store.Evidence) ([]sighting, error) {
 				}
 			}
 			for _, p := range prods {
-				key := fmt.Sprintf("%d|%s|%s|%s", e.AssetID, p.Vendor, p.Product, sw.Version)
-				if seen[key] {
-					continue
-				}
-				seen[key] = true
-				out = append(out, sighting{assetID: e.AssetID, sw: sw, prod: p, exact: exact})
+				all = append(all, sighting{assetID: e.AssetID, sw: sw, prod: p, exact: exact})
 			}
 		}
+	}
+
+	hasVersion := map[string]bool{}
+	for _, s := range all {
+		if s.sw.Version != "" {
+			hasVersion[fmt.Sprintf("%d|%s|%s", s.assetID, s.prod.Vendor, s.prod.Product)] = true
+		}
+	}
+	out := make([]sighting, 0, len(all))
+	index := map[string]int{}
+	for _, s := range all {
+		base := fmt.Sprintf("%d|%s|%s", s.assetID, s.prod.Vendor, s.prod.Product)
+		if s.sw.Version == "" && hasVersion[base] {
+			continue
+		}
+		key := base + "|" + s.sw.Version
+		if i, ok := index[key]; ok {
+			if s.exact && !out[i].exact {
+				out[i] = s
+			}
+			continue
+		}
+		index[key] = len(out)
+		out = append(out, s)
 	}
 	return out, nil
 }

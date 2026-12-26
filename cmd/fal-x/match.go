@@ -65,6 +65,10 @@ func matchRun(ctx context.Context, db *store.DB, slug string, limit int) error {
 		fmt.Println("no software was observed on any asset; run: fal-x scan <target>")
 		return nil
 	}
+	if !sum.CPEData {
+		fmt.Println("no NVD product/version data is synced yet; run: fal-x intel sync --source nvd")
+		return nil
+	}
 	logging.Ok("read %d sighting(s) of %d product(s); %d match(es) on %d asset(s)",
 		sum.Observations, sum.Products, sum.Total(), sum.Assets)
 	tiers := make([]string, 0, len(sum.Matches))

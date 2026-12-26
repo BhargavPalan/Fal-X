@@ -28,7 +28,19 @@ func runMonitor(ctx context.Context, args []string) error {
 	quiet := fs.Bool("quiet", false, "log errors only")
 	debug := fs.Bool("debug", false, "verbose internal logging")
 	asJSON := fs.Bool("json", false, "machine-readable logging")
-	if err := parseFlags(fs, "fal-x monitor <domain|host|ip|cidr|asn>... [--interval 6h] [--webhook url] [--mode] [--org slug]", args); err != nil {
+	var scopeValues multiFlag
+	fs.Var(&scopeValues, "scope", "scope allowlist: domain, host, IP, CIDR or URL (repeatable, comma-separated; required for --mode full)")
+	scopeFile := fs.String("scope-file", "", "file of scope allowlist entries, one per line")
+	rateLimit := fs.Float64("rate-limit", 0, "maximum source calls per second (0 = unlimited)")
+	concurrency := fs.Int("concurrency", 0, "parallel source workers (0 = machine-sized default)")
+	toolTimeout := fs.Duration("tool-timeout", 2*time.Minute, "maximum runtime for each shell-out tool (0 = tool runner default)")
+	nucleiSeverity := fs.String("nuclei-severity", "medium,high,critical", "comma-separated nuclei severities")
+	nucleiTags := fs.String("nuclei-tags", "", "comma-separated nuclei tags to include")
+	var nucleiTemplates multiFlag
+	fs.Var(&nucleiTemplates, "nuclei-templates", "nuclei template path or name to include (repeatable, comma-separated)")
+	var auth authFlags
+	addAuthFlags(fs, &auth)
+	if err := parseFlags(fs, "fal-x monitor <domain|host|url|ip|cidr|asn>... [--interval 6h] [--webhook url] [--mode] [--org slug] [--scope value]", args); err != nil {
 		return err
 	}
 
@@ -46,9 +58,37 @@ func runMonitor(ctx context.Context, args []string) error {
 		seeds = append(seeds, seedsFor(a)...)
 	}
 	if len(seeds) == 0 {
-		return logging.Usagef("monitor needs at least one target (domain, host, IP, CIDR or ASN)")
+		return logging.Usagef("monitor needs at least one target (domain, host, URL, IP, CIDR or ASN)")
+	}
+	if *rateLimit < 0 {
+		return logging.Usagef("--rate-limit cannot be negative")
+	}
+	if *concurrency < 0 {
+		return logging.Usagef("--concurrency cannot be negative")
+	}
+	if *toolTimeout < 0 {
+		return logging.Usagef("--tool-timeout cannot be negative")
+	}
+	workers := *concurrency
+	if workers == 0 {
+		workers = engine.DefaultConcurrency()
+	}
+	policy, err := buildScope(scopeValues, *scopeFile)
+	if err != nil {
+		return err
+	}
+	if *mode == "full" && policy.Empty() {
+		return logging.Usagef("full mode runs active vulnerability checks; pass --scope <domain|cidr> or --scope-file")
+	}
+	if seeds, err = scopeSeeds(policy, seeds); err != nil {
+		return err
 	}
 	applyLogging(&globals{debug: *debug, quiet: *quiet, json: *asJSON})
+
+	env, err := loadSourceEnv()
+	if err != nil {
+		return err
+	}
 
 	db, err := openDB(ctx, *dsn)
 	if err != nil {
@@ -64,12 +104,25 @@ func runMonitor(ctx context.Context, args []string) error {
 	if err != nil {
 		return logging.Runtimef("%v", err)
 	}
+	authCfg, err := auth.build(ctx, env)
+	if err != nil {
+		return err
+	}
+	env.Auth = authCfg
+	env.ToolTimeout = *toolTimeout
+	env.NucleiSeverity = *nucleiSeverity
+	env.NucleiTags = *nucleiTags
+	env.NucleiTemplates = nucleiTemplates
 
 	opts := recon.Options{
 		Seeds:       seeds,
 		Brake:       engine.Brake{MaxDepth: *depth, Budget: *budget, MaxFanout: *fanout},
 		PassiveOnly: passiveOnly,
 		Full:        *mode == "full",
+		Env:         env,
+		Scope:       policy,
+		RateLimit:   *rateLimit,
+		Concurrency: workers,
 	}
 	client := &http.Client{Timeout: 15 * time.Second}
 
@@ -85,6 +138,7 @@ func runMonitor(ctx context.Context, args []string) error {
 		if _, err := recon.Run(ctx, scoped, id, opts); err != nil {
 			return logging.Runtimef("%v", err)
 		}
+		runMatchPass(ctx, scoped, id)
 		events, err := monitor.Cycle(ctx, scoped, cutoff, 500)
 		if err != nil {
 			return logging.Runtimef("%v", err)

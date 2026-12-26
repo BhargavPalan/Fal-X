@@ -36,11 +36,11 @@ var permuteTokens = []string{
 	"m", "mobile", "cpanel", "webmin", "phpmyadmin", "pma", "staging2", "dev2",
 }
 
-// Permute generates likely subdomains for a domain and emits each as a candidate
-// host; the engine resolves them and keeps the ones that exist. It first probes for a
+// Permute generates likely subdomains for a domain, resolves each candidate and
+// emits only the ones that exist, with their addresses. It first probes for a
 // wildcard zone, in which every name resolves, and skips generation there so it does
-// not flood the graph with false hosts. It is active: the candidates it emits are only
-// useful once resolution (an active source) runs.
+// not flood the graph with false hosts. Resolving before emitting keeps guesses out of
+// the graph when they do not exist. It is active: it queries live name servers.
 type Permute struct {
 	Resolver HostResolver
 	Tokens   []string
@@ -49,12 +49,12 @@ type Permute struct {
 // NewPermute returns a permutation source using the system resolver.
 func NewPermute() *Permute { return &Permute{Resolver: net.DefaultResolver, Tokens: permuteTokens} }
 
-// Capability marks the source active, consuming a domain and producing hosts.
+// Capability marks the source active, consuming a domain and producing hosts and IPs.
 func (p *Permute) Capability() sources.Capability {
 	return sources.Capability{
 		Name:     "native/permute",
 		Consumes: []graph.EntityType{graph.TypeDomain},
-		Produces: []graph.EntityType{graph.TypeHost},
+		Produces: []graph.EntityType{graph.TypeHost, graph.TypeIP},
 		Passive:  false,
 		Cost:     1,
 	}
@@ -63,7 +63,7 @@ func (p *Permute) Capability() sources.Capability {
 // Available is always true; it uses the system resolver.
 func (p *Permute) Available(sources.Env) bool { return true }
 
-// Collect emits a candidate host for each token, unless the zone is a wildcard.
+// Collect emits a host for each token that resolves, unless the zone is a wildcard.
 func (p *Permute) Collect(ctx context.Context, in graph.Entity, sink sources.Sink) error {
 	domain := in.Key
 	if addrs, _ := p.Resolver.LookupHost(ctx, wildcardProbe+domain); len(addrs) > 0 {
@@ -78,8 +78,16 @@ func (p *Permute) Collect(ctx context.Context, in graph.Entity, sink sources.Sin
 		if !isHostname(name) {
 			continue
 		}
+		addrs, err := p.Resolver.LookupHost(ctx, name)
+		if err != nil || len(addrs) == 0 {
+			continue
+		}
 		h := sink.Entity(graph.TypeHost, name, name)
-		sink.Edge(h, self, graph.RelSubdomainOf, 0.5) // a guess until resolution confirms it
+		sink.Edge(h, self, graph.RelSubdomainOf, 1.0)
+		for _, a := range addrs {
+			ip := sink.Entity(graph.TypeIP, a, a)
+			sink.Edge(h, ip, graph.RelResolvesTo, 1.0)
+		}
 	}
 	return nil
 }

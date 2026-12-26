@@ -49,6 +49,18 @@ func TestTakeoverClaimedServiceIsNotFlagged(t *testing.T) {
 	}
 }
 
+func TestTakeoverSigMatchesOnlyAtLabelBoundary(t *testing.T) {
+	if sig := takeoverSigForTarget("github.io.example.com"); sig != nil {
+		t.Errorf("unrelated host matched %q", sig.provider)
+	}
+	if sig := takeoverSigForTarget("myorg.github.io"); sig == nil || sig.provider != "GitHub Pages" {
+		t.Errorf("real GitHub Pages target did not match: %+v", sig)
+	}
+	if sig := takeoverSigForTarget("s3-website-us-east-1.amazonaws.com"); sig == nil || sig.provider != "Amazon S3" {
+		t.Errorf("regional S3 website target did not match: %+v", sig)
+	}
+}
+
 func TestTakeoverNonProviderCNAMEIgnored(t *testing.T) {
 	tk := &Takeover{
 		Resolver: fakeResolver{cname: map[string]string{"x.example.com": "y.example.net."}},

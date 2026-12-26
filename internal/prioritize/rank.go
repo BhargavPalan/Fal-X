@@ -96,8 +96,10 @@ func rank(ctx context.Context, tx *sql.Tx, withMatches bool) ([]Ranked, error) {
 			return nil, err
 		}
 		for _, m := range matched {
+			// Keep the CVE in the template too, so table and Markdown renderers that
+			// show only the template still identify the vulnerability.
 			f := Finding{
-				Template: "software: " + strings.TrimSpace(m.Software+" "+m.Version),
+				Template: "software: " + strings.TrimSpace(m.Software+" "+m.Version) + " (" + m.CVE + ")",
 				CVE:      m.CVE, Raw: m.Reason,
 			}
 			in := Input{CVE: m.CVE, Criticality: m.Criticality, Match: m.Tier, MatchConfidence: m.Confidence}

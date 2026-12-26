@@ -6,8 +6,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BhargavPalan/Fal-X/internal/graph"
+	"github.com/BhargavPalan/Fal-X/internal/scope"
+	"github.com/BhargavPalan/Fal-X/internal/sources"
 )
 
 func TestHTTPProbeRecordsServerAndTitle(t *testing.T) {
@@ -84,6 +87,141 @@ func TestHTTPProbeRecordsTechAndSecurityHeaders(t *testing.T) {
 		if strings.Contains(f.value, "secret-session-token") {
 			t.Errorf("cookie value leaked into a fact: %+v", f)
 		}
+	}
+}
+
+func TestHTTPProbeFlagsUnsafeSessionCookies(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		//nolint:gosec // fixture: deliberately missing Secure/HttpOnly to test detection
+		http.SetCookie(w, &http.Cookie{Name: "PHPSESSID", Value: "session-value", Path: "/"})
+		http.SetCookie(w, &http.Cookie{Name: "theme", Value: "dark", Path: "/"})
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	p := &HTTPProbe{Client: srv.Client()}
+	s := &recSink{}
+	self := s.Entity(graph.TypeHost, "example.com", "example.com")
+	if ok := p.emit(context.Background(), srv.URL, "example.com", self, s); !ok {
+		t.Fatal("probe should have succeeded")
+	}
+	if !s.hasFact("finding", "low cookie-missing-httponly PHPSESSID") {
+		t.Errorf("expected missing HttpOnly finding, facts=%+v", s.facts)
+	}
+	if !s.hasFact("finding", "low cookie-missing-secure PHPSESSID") {
+		t.Errorf("expected missing Secure finding for HTTPS response, facts=%+v", s.facts)
+	}
+	if !s.hasFact("exposure", "cookie_flags") {
+		t.Errorf("expected cookie_flags exposure, facts=%+v", s.facts)
+	}
+	for _, f := range s.facts {
+		if strings.Contains(f.value, "session-value") {
+			t.Errorf("cookie value leaked into a fact: %+v", f)
+		}
+		if strings.Contains(f.value, "theme") {
+			t.Errorf("non-session preference cookie must not be flagged: %+v", f)
+		}
+	}
+}
+
+func TestHTTPProbeAcceptsHardenedSessionCookie(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "PHPSESSID", Value: "v", Path: "/", HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	p := &HTTPProbe{Client: srv.Client()}
+	s := &recSink{}
+	self := s.Entity(graph.TypeHost, "example.com", "example.com")
+	if ok := p.emit(context.Background(), srv.URL, "example.com", self, s); !ok {
+		t.Fatal("probe should have succeeded")
+	}
+	for _, f := range s.facts {
+		if strings.HasPrefix(f.value, "low cookie-missing") {
+			t.Errorf("hardened cookie should produce no cookie finding: %+v", f)
+		}
+	}
+}
+
+func TestProbeClientAcceptsSelfSignedTLS(t *testing.T) {
+	// httptest.NewTLSServer uses a self-signed certificate on 127.0.0.1; the probe
+	// clients must still inspect it, just as they inspect a real host with a
+	// broken certificate.
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
+		w.Header().Set("Access-Control-Allow-Credentials", "true")
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+	host := strings.TrimPrefix(srv.URL, "https://")
+	c := NewCORS()
+	s := &recSink{}
+	if err := c.Collect(context.Background(), graph.Entity{Type: graph.TypeHost, Key: host}, s); err != nil {
+		t.Fatal(err)
+	}
+	if !s.hasFact("exposure", "cors_reflect_credentials") {
+		t.Errorf("self-signed TLS host was skipped, facts=%+v", s.facts)
+	}
+}
+
+func TestProbeClientAppliesAuthFromContext(t *testing.T) {
+	var gotAuth, gotCookie bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization") == "Bearer token"
+		gotCookie = r.Header.Get("Cookie") == "session=xyz"
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	ctx := sources.WithEnv(context.Background(), sources.Env{Auth: &sources.Auth{Headers: map[string]string{
+		"Authorization": "Bearer token",
+		"Cookie":        "session=xyz",
+	}}})
+	c := NewWebCrawl()
+	if err := c.Collect(ctx, graph.Entity{Type: graph.TypeURL, Key: srv.URL + "/"}, &recSink{}); err != nil {
+		t.Fatal(err)
+	}
+	if !gotAuth || !gotCookie {
+		t.Errorf("probe did not send auth headers: auth=%v cookie=%v", gotAuth, gotCookie)
+	}
+}
+
+func TestProbeClientStopsOutOfScopeRedirect(t *testing.T) {
+	var followed bool
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/secret" {
+			followed = true
+			_, _ = w.Write([]byte("secret"))
+			return
+		}
+		http.Redirect(w, r, srv.URL+"/secret", http.StatusFound)
+	}))
+	defer srv.Close()
+
+	// Allow only example.com, so a redirect to the 127.0.0.1 test server must not
+	// be followed even though the initial probe reached it.
+	policy, err := scope.Parse([]string{"example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := sources.WithEnv(context.Background(), sources.Env{Scope: policy})
+	c := newProbeClient(5 * time.Second)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Errorf("status = %d, want 302 at the blocked redirect", resp.StatusCode)
+	}
+	if followed {
+		t.Error("probe client followed a redirect outside scope")
 	}
 }
 

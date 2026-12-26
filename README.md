@@ -1,7 +1,8 @@
 # Fal-X
 
 Fal-X is a self-driving attack-surface intelligence platform. You give it a seed —
-a domain, a host, an IP — and it recursively discovers, enriches, correlates and
+a domain, a URL, a host, a host:port, an IP, a CIDR or an ASN — and it recursively
+discovers, enriches, correlates and
 prioritises the exposed estate into a typed entity graph in Postgres: a subdomain
 found in a certificate gets resolved, the IP it resolves to gets scanned, the
 service it runs gets fingerprinted and matched against vulnerability intelligence,
@@ -14,8 +15,9 @@ tracing attack paths to the things worth stealing, and saying, with its working
 shown, what to do first.
 
 > Fal-X scans and probes live targets. Only run it against assets you are authorized
-> to test. The only bound on recursion is a depth/budget brake, not an allowlist, so
-> seed it deliberately.
+> to test. Recursion is bounded by the depth/budget/fan-out brake, an optional
+> `--scope` allowlist, and `--rate-limit`; `--mode full` runs active vulnerability
+> checks and refuses to start without an explicit scope.
 
 ## How it works
 
@@ -72,10 +74,16 @@ export FALX_DSN="postgres://falx:falx@127.0.0.1:5432/falx?sslmode=disable"
 # 1. Apply the schema.
 fal-x migrate up
 
-# 2. Scan a target you are authorized to test.
+# 2. Load vulnerability intelligence. KEV and EPSS are small; the NVD corpus adds
+#    the CPE and version ranges software matching needs (large, one-time; sync
+#    nvd-modified for later updates). OSV ecosystems are optional: --source osv-go.
+fal-x intel sync
+fal-x intel sync --source nvd
+
+# 3. Scan a target you are authorized to test.
 fal-x scan scanme.nmap.org --mode active --depth 2 --budget 200
 
-# 3. Query what it found.
+# 4. Query what it found.
 fal-x assets list                 # the discovered inventory
 fal-x match                       # software → CVE matches
 fal-x prioritize                  # ranked findings, with the score derived
@@ -83,6 +91,9 @@ fal-x paths --explain             # attack paths from a seed to a crown jewel
 fal-x report                      # a markdown attack-surface report
 fal-x report --format sarif --out fal-x.sarif   # or json, for tooling
 ```
+
+Run `fal-x scan --dry-run <target>` to see the seeds and the exact sources that would
+run with your current credentials and mode, without contacting anything.
 
 `fal-x report --format md|json|sarif` renders the same snapshot for a reader,
 a script, or a code-scanning/SARIF consumer.
@@ -102,15 +113,81 @@ A mode selects which sources may run; the brake bounds how far recursion goes.
 - `--mode active` (default) — passive, plus live DNS resolution, zone records,
   TLS/JARM grab, HTTP fingerprint, favicon, web-surface and exposure probing.
 - `--mode full` — active, plus the heavy sources: full port scan, service/version
-  detection, crawl, brute force, screenshots and cloud enumeration.
+  detection, crawl, brute force, cloud enumeration, exposed admin/debug endpoints,
+  directory-listing detection, the native active web checks (reflected XSS,
+  error-based SQL injection, open redirect, path traversal, missing CSRF tokens)
+  and Nuclei when installed. It requires `--scope` or `--scope-file`.
 
-The brake is the only hard bound: `--depth` caps how many hops from a seed an entity
-may be, `--budget` caps total work, and `--max-fanout` caps what one source may emit.
+The brake bounds recursion: `--depth` caps how many hops from a seed an entity may
+be, `--budget` caps total work, and `--max-fanout` caps what one source may emit.
+`--scope` is an explicit allowlist of domains (subdomains included), hosts, IPs,
+CIDRs or URLs; network targets outside it are never seeded or enqueued, redirects
+target-facing clients off the allowlist are stopped at the 3xx, and sources are not
+called for out-of-scope targets. Source collects run in a machine-sized worker pool
+(`--concurrency N`; default `min(64, max(8, 4×CPUs))`, `1` for serial), so slow
+network calls on one asset do not block the rest of the run. `--rate-limit` caps
+source starts per second across all workers. `--tool-timeout` bounds each shell-out
+tool (default 2m; `0` uses the runner's built-in limit), so one hung external tool
+cannot hold the whole scan open. A URL or `host:port` seed also adds a service target
+for its non-default
+port, so applications on custom ports get HTTP fingerprinting, crawling, active
+checks, exposure probing and TLS certificate mining.
+
+### Authenticated scans
+
+Pass session material with `--header 'Name: Value'` (repeatable) or `--cookie
+'name=value'`, or let Fal-X perform a standard form login with `--login-url
+https://host/login --login-user USER --login-pass PASS` (or `FALX_LOGIN_USER` /
+`FALX_LOGIN_PASS`). The login helper fetches the form, carries hidden CSRF fields
+into the POST and reuses the returned session cookies. Credentials are applied only
+to target-facing probes and shell-out tools (`httpx`, `katana`, `nuclei`), never to
+third-party intelligence APIs, and are never logged.
+
+### Active web checks and the local lab
+
+The native full-mode checks send a small, bounded set of harmless probe payloads
+and compare against a baseline; they never follow redirects or submit forms. Every
+finding is confirmed by content evidence (an unescaped reflection, a database error
+string, a redirect Location at a reserved `.example` host, a file signature, or a
+missing token on a POST form). Exposed admin/debug endpoints (pprof, actuator,
+Tomcat manager, server-info, metrics, admin login) are confirmed by
+software-specific body signatures. Exposed-file probing covers repository,
+source-backup, SQL dump, deployment-config, web.xml and server-status/nginx-status
+exposures, and directory-listing probing confirms browsable upload/backup folders
+by their generated index page.
+
+To measure recall and precision per bug class before trusting coverage, Fal-X ships
+an intentionally vulnerable loopback lab:
+
+```sh
+go test -count=1 -run TestVulnLabRecallPrecision -v ./internal/sources/native
+go run ./devtools/vulnlab          # serve it on 127.0.0.1:8089 for a manual scan
+fal-x scan 'http://127.0.0.1:8089/xss?q=x' --mode full --scope 127.0.0.1
+```
+
+The benchmark checks every planted class on the vulnerable app and every safe
+control on the same app, plus a clean app for admin/debug false positives.
+
+### Nuclei and template metadata
+
+In full mode, `nuclei` runs automatically when it is on `PATH` (with `-ni`/`-duc`,
+medium+ severity and the run's auth headers). `--nuclei-severity`, `--nuclei-tags`
+and repeatable `--nuclei-templates` narrow the template set (relative paths such as
+`http/exposures` resolve against `~/nuclei-templates`), which is useful when the
+full template library would exceed `--tool-timeout`. Each match records the usual finding
+on the asset and also creates a `finding` entity linked by `has_finding`, carrying
+template id, matcher, severity, name, description, tags, references, CVE/CWE ids,
+CVSS and EPSS scores, template path and extracted results so template metadata is
+queryable in the graph like any other entity.
 
 ## Commands
 
 ```
 fal-x scan <seed…> [--mode passive|active|full] [--depth N] [--budget N] [--org S]
+              [--scope value]... [--scope-file file] [--rate-limit N] [--concurrency N]
+              [--tool-timeout 2m] [--nuclei-severity sev] [--nuclei-tags tags]
+              [--nuclei-templates path]... [--header 'Name: Value']...
+              [--cookie 'k=v'] [--login-url url ...]
 fal-x assets   list | show <key> | criticality <key> <0-100>
 fal-x match                      match the graph against the vulnerability data
 fal-x prioritize                 rank stored findings by urgency, showing why
@@ -143,17 +220,27 @@ type they consume.
   aggregators, Wayback, DNS resolution and full zone records (NS/MX/TXT/SPF/DMARC/
   SRV, mail posture), AXFR zone transfer and NSEC walking, reverse DNS,
   permutations and wordlist brute force, TLS certificate mining and native JARM,
-  favicon mmh3, HTTP fingerprint with response/JS mining, GraphQL/OpenAPI discovery,
-  CORS and 403-bypass checks, exposed-file probing, cloud-bucket enumeration,
-  virtual-host discovery (apps served off DNS), JavaScript endpoint and exposed-
-  source-map analysis, ASN/netblock lookup, subdomain-takeover confirmation, HIBP
-  breaches, and Microsoft 365 tenant enumeration.
+  favicon mmh3, HTTP fingerprint with response/JS mining, native same-host HTML
+  crawling for links, forms and parameters, GraphQL/OpenAPI discovery,
+  CORS and 403-bypass checks, exposed-file probing, exposed admin/debug endpoint
+  probing (including client-rendered admin/login panels confirmed by title),
+  directory-listing detection, TRACE/cross-site-tracing detection, built-in
+  content discovery for hidden app/API paths, service-port HTTP/HTTPS probing
+  for non-standard ports, bounded active web checks (XSS, error-based SQLi, open
+  redirect, path traversal, CSRF token forms), cloud-bucket enumeration,
+  virtual-host discovery
+  (apps served off DNS), JavaScript endpoint and exposed-source-map analysis,
+  ASN/netblock lookup, subdomain-takeover confirmation, HIBP breaches, and
+  Microsoft 365 tenant enumeration.
 - **Shell-out tools (used when installed, skipped otherwise):** subfinder, gau,
   dnsx, httpx, naabu, masscan, nmap, fingerprintx, katana, nuclei, trufflehog.
 - **Premium engines (used when a key is present):** Shodan, Censys, SecurityTrails,
   VirusTotal, Chaos, FullHunt, LeakIX, Netlas, ZoomEye, GitHub code search, Hunter.
 
-Keys are read from the credential file, never from a flag and never logged.
+Keys are read from `config/.env` or the process environment (the names accepted
+are listed in `config/.env.example`), never from a flag and never logged. A
+source whose credential is absent is skipped, and the credential file's variables
+are passed to shell-out tools such as subfinder so they use the same keys.
 
 ## The graph and the intelligence on it
 
@@ -178,8 +265,14 @@ more than an inventory:
 
 Confidence on a fact rises when independent sources corroborate it and decays as an
 observation goes stale, so a fresh, multiply-sourced fact outweighs an old single
-one. Vulnerability matching and prioritisation read the graph directly; every
-prioritised score is a sum of named, plain-language reasons.
+one. Passive sources that declare a cache lifetime reuse their last result from the
+tenant-scoped `source_cache` until it expires, so repeated scans and monitors do not
+spend quota or time on unchanged third-party data. Vulnerability matching and
+prioritisation read the graph directly; every prioritised score is a sum of named,
+plain-language reasons.
+
+The HTTP probe also flags session-like cookies served without `HttpOnly` or, over
+HTTPS, without `Secure`; cookie values are never stored.
 
 ## Database
 

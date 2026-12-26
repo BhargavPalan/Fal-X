@@ -172,8 +172,9 @@ func TestRankAllIncludesMatchesAndRankDoesNot(t *testing.T) {
 	}
 	first := all[0]
 	if first.Source != "match" || first.Finding.CVE != "CVE-2021-41773" || first.Finding.Severity != "critical" ||
-		first.Result.Decision != Act || !strings.Contains(first.Finding.Template, "Apache 2.4.49") {
-		t.Errorf("the confirmed known-exploited match should lead as Act: %+v", first)
+		first.Result.Decision != Act || !strings.Contains(first.Finding.Template, "Apache 2.4.49") ||
+		!strings.Contains(first.Finding.Template, "CVE-2021-41773") {
+		t.Errorf("the confirmed known-exploited match should lead as Act and name its CVE: %+v", first)
 	}
 	if all[1].Result.Decision == Act || all[1].Finding.Severity != "medium" {
 		t.Errorf("the guessed match = %+v, want a medium, non-Act entry", all[1])

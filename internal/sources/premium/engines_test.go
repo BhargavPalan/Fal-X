@@ -81,7 +81,7 @@ func TestCensysParsesServicesWithBasicAuth(t *testing.T) {
 	var gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
-		_, _ = w.Write([]byte(`{"result":{"services":[{"port":443,"service_name":"HTTP","certificate":"abc"}]}}`))
+		_, _ = w.Write([]byte(`{"result":{"services":[{"port":443,"service_name":"HTTP","certificate":"abc","software":[{"vendor":"nginx","product":"nginx","version":"1.18.0","cpe":"cpe:2.3:a:nginx:nginx:1.18.0:*:*:*:*:*:*:*"}]}]}}`))
 	}))
 	defer srv.Close()
 
@@ -95,6 +95,9 @@ func TestCensysParsesServicesWithBasicAuth(t *testing.T) {
 	}
 	if !s.hasEntity(graph.TypeService, "192.0.2.1:443") || !s.hasEntity(graph.TypeCertificate, "abc") {
 		t.Errorf("expected service + cert, entities=%+v", s.entities)
+	}
+	if !s.hasFact("tech", "nginx 1.18.0") || !s.hasFact("cpe", "cpe:2.3:a:nginx:nginx:1.18.0:*:*:*:*:*:*:*") {
+		t.Errorf("expected software evidence from Censys, facts=%+v", s.facts)
 	}
 	if !c.Available(sources.Env{Keys: map[string]string{"censys": "id:secret"}}) ||
 		c.Available(sources.Env{Keys: map[string]string{"censys": "nokeysep"}}) {

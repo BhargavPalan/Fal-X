@@ -48,7 +48,9 @@ func (k *Katana) Collect(ctx context.Context, in graph.Entity, sink sources.Sink
 	if depth == "" {
 		depth = "2"
 	}
-	out, err := k.Runner.Run(ctx, "katana", []string{"-silent", "-jc", "-d", depth, "-u", in.Key}, nil)
+	args := []string{"-silent", "-jc", "-d", depth, "-u", in.Key}
+	args = append(args, authArgs(ctx)...)
+	out, err := k.Runner.Run(ctx, "katana", args, nil)
 	if err != nil {
 		return err
 	}

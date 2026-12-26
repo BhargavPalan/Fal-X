@@ -133,10 +133,18 @@ func clamp(c float64) float64 {
 	return c
 }
 
+// KeepSeedDistance tells Resolve to preserve an existing entity's seed distance and
+// to place a new entity one hop out rather than treating it as a seed. Pass it from
+// analysis passes (origin, people, verification) that add entities without having
+// traversed from a seed; otherwise a discovered host would become an attack-path
+// entry point.
+const KeepSeedDistance = -1
+
 // Resolve upserts an entity and returns its ref. Seeing the same (type, key)
 // again refreshes last_seen_at, fills a missing display, and keeps the smaller
 // seed distance, so an entity reached by a shorter path is recorded as closer to
-// the seed. The transaction must be opened for the organization.
+// the seed. With KeepSeedDistance the stored distance is left unchanged and a new
+// row is given distance 1. The transaction must be opened for the organization.
 func Resolve(ctx context.Context, tx *sql.Tx, orgID int64, t EntityType, key, display string, seedDistance int) (Ref, error) {
 	k := store.SafeText(key, maxKey)
 	if k == "" {
@@ -147,11 +155,12 @@ func Resolve(ctx context.Context, tx *sql.Tx, orgID int64, t EntityType, key, di
 	var id int64
 	err := tx.QueryRowContext(ctx, `
 		INSERT INTO entity (org_id, type, key, display, seed_distance)
-		VALUES ($1, $2, $3, $4, $5)
+		VALUES ($1, $2, $3, $4, CASE WHEN $5 < 0 THEN 1 ELSE $5 END)
 		ON CONFLICT (org_id, type, key) DO UPDATE SET
 			last_seen_at = now(),
 			display = COALESCE(NULLIF(entity.display, ''), EXCLUDED.display),
-			seed_distance = LEAST(entity.seed_distance, EXCLUDED.seed_distance)
+			seed_distance = CASE WHEN $5 < 0 THEN entity.seed_distance
+			                     ELSE LEAST(entity.seed_distance, EXCLUDED.seed_distance) END
 		RETURNING id`,
 		orgID, typ, k, disp, seedDistance).Scan(&id)
 	if err != nil {
@@ -206,8 +215,8 @@ func AddFact(ctx context.Context, tx *sql.Tx, on Ref, key, value, source string,
 		ON CONFLICT (entity_id, key, value) DO UPDATE SET
 			last_seen_at = now(),
 			source = EXCLUDED.source,
-			sources = (SELECT array_agg(DISTINCT s ORDER BY s)
-			           FROM unnest(entity_fact.sources || EXCLUDED.sources) AS s),
+			sources = COALESCE((SELECT array_agg(DISTINCT s ORDER BY s)
+			                    FROM unnest(entity_fact.sources || EXCLUDED.sources) AS s), '{}'),
 			confidence = GREATEST(entity_fact.confidence, EXCLUDED.confidence)`,
 		int64(on), k, v, store.SafeText(source, maxSource), passive, clamp(confidence), run)
 	if err != nil {

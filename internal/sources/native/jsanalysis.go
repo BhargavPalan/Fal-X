@@ -33,7 +33,7 @@ type JSAnalysis struct {
 
 // NewJSAnalysis returns the analyzer with a bounded client.
 func NewJSAnalysis() *JSAnalysis {
-	return &JSAnalysis{Client: &http.Client{Timeout: 15 * time.Second}}
+	return &JSAnalysis{Client: newProbeClient(15 * time.Second)}
 }
 
 // Capability marks it active and heavy, consuming a URL and producing endpoints, the map

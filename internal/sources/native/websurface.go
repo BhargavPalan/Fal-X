@@ -2,7 +2,6 @@ package native
 
 import (
 	"context"
-	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
@@ -29,14 +28,14 @@ type WebSurface struct {
 
 // NewWebSurface returns a web-surface source with a bounded client.
 func NewWebSurface() *WebSurface {
-	return &WebSurface{Client: &http.Client{Timeout: 10 * time.Second}}
+	return &WebSurface{Client: newProbeClient(10 * time.Second)}
 }
 
 // Capability marks the source active, consuming a host and producing URLs and emails.
 func (w *WebSurface) Capability() sources.Capability {
 	return sources.Capability{
 		Name:     "native/websurface",
-		Consumes: []graph.EntityType{graph.TypeHost},
+		Consumes: []graph.EntityType{graph.TypeHost, graph.TypeIP, graph.TypeService},
 		Produces: []graph.EntityType{graph.TypeURL, graph.TypeEmail},
 		Passive:  false,
 		Cost:     1,
@@ -49,7 +48,11 @@ func (w *WebSurface) Available(sources.Env) bool { return true }
 // Collect fetches the three published files. A host serving none of them is ordinary.
 func (w *WebSurface) Collect(ctx context.Context, in graph.Entity, sink sources.Sink) error {
 	host := in.Key
-	self := sink.Entity(graph.TypeHost, host, host)
+	typ := in.Type
+	if typ == "" {
+		typ = graph.TypeHost
+	}
+	self := sink.Entity(typ, host, host)
 	added := 0
 
 	if body := w.fetch(ctx, host, "/robots.txt"); len(body) > 0 {

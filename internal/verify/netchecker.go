@@ -2,6 +2,7 @@ package verify
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"net"
@@ -17,7 +18,12 @@ const maxVerifyBody = 64 << 10
 // client. It is the real checker the command uses.
 func NewHTTPChecker() Checker {
 	return &httpChecker{
-		client:   &http.Client{Timeout: 10 * time.Second},
+		client: &http.Client{
+			Timeout: 10 * time.Second,
+			Transport: &http.Transport{
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // verification re-checks findings on hosts with invalid certificates
+			},
+		},
 		resolver: net.DefaultResolver,
 	}
 }

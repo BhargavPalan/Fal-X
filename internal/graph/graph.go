@@ -69,6 +69,7 @@ const (
 	RelOriginOf     EdgeType = "origin_of"     // ip -> host (inferred)
 	RelLeaks        EdgeType = "leaks"         // repository|url -> credential|leak
 	RelFoundIn      EdgeType = "found_in"      // any -> document
+	RelHasFinding   EdgeType = "has_finding"   // host|url|ip|service -> finding
 )
 
 // Ref is a resolved entity's primary key, handed back by Resolve and used to

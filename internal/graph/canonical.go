@@ -106,6 +106,7 @@ var relationships = map[EdgeType][]typePair{
 	RelOriginOf:     {{TypeIP, TypeHost}},
 	RelLeaks:        {{TypeRepository, TypeCredential}, {TypeRepository, TypeLeak}, {TypeURL, TypeCredential}, {TypeURL, TypeLeak}},
 	RelFoundIn:      {{TypeURL, TypeDocument}, {TypeHost, TypeDocument}},
+	RelHasFinding:   {{TypeURL, TypeFinding}, {TypeHost, TypeFinding}, {TypeIP, TypeFinding}, {TypeService, TypeFinding}},
 }
 
 // ValidRelationship reports whether an edge of this type may connect these types.

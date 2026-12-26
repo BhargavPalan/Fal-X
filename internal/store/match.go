@@ -23,7 +23,7 @@ func ListEvidence(ctx context.Context, tx *sql.Tx) ([]Evidence, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT e.id, e.type, e.key, f.key, f.value
 		FROM entity_fact f JOIN entity e ON e.id = f.entity_id
-		WHERE f.key IN ('tech', 'server', 'service') AND e.org_id = current_org_id()
+		WHERE f.key IN ('tech', 'server', 'service', 'cpe') AND e.org_id = current_org_id()
 		ORDER BY e.id, f.key, f.value`)
 	if err != nil {
 		return nil, fmt.Errorf("store: list evidence: %w", err)

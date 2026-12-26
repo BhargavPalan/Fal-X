@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -44,8 +45,9 @@ func (c *CT) Available(sources.Env) bool { return true }
 // domain and emits each distinct name as a host.
 func (c *CT) Collect(ctx context.Context, in graph.Entity, sink sources.Sink) error {
 	domain := in.Key
-	url := fmt.Sprintf("%s/?q=%%25.%s&output=json", strings.TrimRight(c.BaseURL, "/"), domain)
-	body, err := getBody(ctx, c.Client, url, 2)
+	query := url.QueryEscape("%." + domain)
+	u := fmt.Sprintf("%s/?q=%s&output=json", strings.TrimRight(c.BaseURL, "/"), query)
+	body, err := getBody(ctx, c.Client, u, 2)
 	if err != nil {
 		return err
 	}

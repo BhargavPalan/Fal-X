@@ -314,6 +314,13 @@ func enrichFromNVD(ctx context.Context, db *store.DB, slug string, args []string
 	}
 
 	key := strings.TrimSpace(os.Getenv("NVD_API_KEY"))
+	if key == "" {
+		env, err := loadSourceEnv()
+		if err != nil {
+			return err
+		}
+		key = strings.TrimSpace(env.Vars["NVD_API_KEY"])
+	}
 	tier := "keyless"
 	if key != "" {
 		tier = "keyed"

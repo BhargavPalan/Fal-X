@@ -76,12 +76,14 @@ func (r *DNSRecords) Collect(ctx context.Context, in graph.Entity, sink sources.
 		}
 	}
 
+	hasMail := false
 	if mx, err := r.Resolver.LookupMX(ctx, domain); err == nil {
 		for _, m := range mx {
 			name := trimName(m.Host)
 			if !isHostname(name) {
 				continue
 			}
+			hasMail = true
 			h := sink.Entity(graph.TypeHost, name, name)
 			sink.Edge(h, self, graph.RelMxFor, 1.0)
 			sink.Fact(self, "mx", name, 1.0)
@@ -109,7 +111,13 @@ func (r *DNSRecords) Collect(ctx context.Context, in graph.Entity, sink sources.
 	dmarcPolicy := r.collectDMARC(ctx, domain, self, sink)
 	r.collectSRV(ctx, domain, self, sink)
 	r.collectMailExtras(ctx, domain, self, sink)
-	emitSpoofability(self, hasSPF, dmarcPolicy, sink)
+	// Spoofability describes a mail-sending domain. A bare subdomain such as
+	// admin.example.com with no MX, SPF or DMARC of its own inherits the parent
+	// domain's policy, so reporting it as spoofable is a false positive.
+	subdomain := registeredDomain(domain) != strings.ToLower(domain)
+	if !subdomain || hasMail || hasSPF || dmarcPolicy != "" {
+		emitSpoofability(self, hasSPF, dmarcPolicy, sink)
+	}
 	return nil
 }
 

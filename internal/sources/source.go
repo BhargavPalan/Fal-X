@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/BhargavPalan/Fal-X/internal/graph"
+	"github.com/BhargavPalan/Fal-X/internal/scope"
 )
 
 // Capability describes what a source does, so the engine can schedule it and keep
@@ -40,12 +41,30 @@ type Capability struct {
 	Heavy bool
 }
 
-// Env is what a source needs from its surroundings: credentials, and later a tool
-// runner and an HTTP fetcher. It is passed to Available, and carried on the context
-// into Collect so a keyed source can read its credential there too.
+// Env is what a source needs from its surroundings: credentials, plus the raw
+// variables from the credential file for shell-out tools that read their own keys.
+// It is passed to Available, and carried on the context into Collect so a keyed
+// source can read its credential there too.
 type Env struct {
 	// Keys holds API credentials by source name. A source reads its own key.
 	Keys map[string]string
+	// Vars holds the credential file's KEY=VALUE pairs, handed to child tools so
+	// a tool such as subfinder receives the token configured for it.
+	Vars map[string]string
+	// Auth carries session headers and cookies for an authenticated target scan.
+	Auth *Auth
+	// Scope, when set, also bounds redirects followed by target-facing HTTP
+	// clients so a probe cannot be bounced off the allowlisted estate.
+	Scope *scope.Policy
+	// ToolTimeout caps how long a shell-out tool may run; zero uses the runner's
+	// own default.
+	ToolTimeout time.Duration
+	// NucleiSeverity overrides the nuclei adapter's default severity list.
+	NucleiSeverity string
+	// NucleiTags restricts nuclei to templates carrying one of these tags.
+	NucleiTags string
+	// NucleiTemplates restricts nuclei to the listed template paths or names.
+	NucleiTemplates []string
 }
 
 // ctxKey is the unexported type for this package's context values.

@@ -16,6 +16,9 @@ func TestClassifyCDN(t *testing.T) {
 		{"x.incapdns.net", "Imperva Incapsula", "waf"},
 		{"shop.myshopify.com", "Shopify", "cloud"},
 		{"foo.github.io", "GitHub Pages", "cloud"},
+		{"bucket.s3-website-us-east-1.amazonaws.com", "Amazon S3", "cloud"},
+		{"github.io.example.com", "", ""},
+		{"my-shop.github.io.example.org", "", ""},
 		{"nothing.example.org", "", ""},
 	}
 	for _, c := range cases {

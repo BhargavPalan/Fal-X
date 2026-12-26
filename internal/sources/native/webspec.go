@@ -22,14 +22,14 @@ type WebSpec struct {
 
 // NewWebSpec returns a web-spec prober with a bounded client.
 func NewWebSpec() *WebSpec {
-	return &WebSpec{Client: &http.Client{Timeout: 10 * time.Second}}
+	return &WebSpec{Client: newProbeClient(10 * time.Second)}
 }
 
 // Capability marks it active, consuming a host and producing endpoints and findings.
 func (w *WebSpec) Capability() sources.Capability {
 	return sources.Capability{
 		Name:     "native/webspec",
-		Consumes: []graph.EntityType{graph.TypeHost},
+		Consumes: []graph.EntityType{graph.TypeHost, graph.TypeIP, graph.TypeService},
 		Produces: []graph.EntityType{graph.TypeEndpoint, graph.TypeFinding},
 		Passive:  false,
 		Heavy:    true, // several probes per host
@@ -56,7 +56,11 @@ func (w *WebSpec) Collect(ctx context.Context, in graph.Entity, sink sources.Sin
 	if !ok {
 		return nil
 	}
-	self := sink.Entity(graph.TypeHost, host, host)
+	typ := in.Type
+	if typ == "" {
+		typ = graph.TypeHost
+	}
+	self := sink.Entity(typ, host, host)
 	w.probeGraphQL(ctx, base, self, sink)
 	w.probeSpecs(ctx, base, self, sink)
 	return nil

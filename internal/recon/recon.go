@@ -7,6 +7,7 @@ package recon
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/BhargavPalan/Fal-X/internal/correlate"
 	"github.com/BhargavPalan/Fal-X/internal/engine"
@@ -14,6 +15,7 @@ import (
 	"github.com/BhargavPalan/Fal-X/internal/graph"
 	"github.com/BhargavPalan/Fal-X/internal/origin"
 	"github.com/BhargavPalan/Fal-X/internal/people"
+	"github.com/BhargavPalan/Fal-X/internal/scope"
 	"github.com/BhargavPalan/Fal-X/internal/sources"
 	"github.com/BhargavPalan/Fal-X/internal/sources/native"
 	"github.com/BhargavPalan/Fal-X/internal/sources/pdtools"
@@ -53,27 +55,34 @@ func DefaultRegistry() *sources.Registry {
 	reg.Register(native.NewCloudBuckets()) // domain -> object-storage buckets (heavy)
 
 	// Active host and service probing.
-	reg.Register(native.NewCDNCheck())     // host -> cdn/waf/cloud verdict
-	reg.Register(native.NewTLSCert())      // host -> certificate, SAN hosts, crypto posture
-	reg.Register(native.NewHTTPProbe())    // host -> url, server/tech/headers, mined hosts/emails/secrets
-	reg.Register(native.NewFavicon())      // host -> favicon mmh3 (sibling-infra pivot)
-	reg.Register(native.NewJARM())         // host -> JARM TLS fingerprint (sibling-infra pivot, heavy)
-	reg.Register(native.NewWebSurface())   // host -> robots/sitemap/security.txt
-	reg.Register(native.NewWebSpec())      // host -> GraphQL introspection, OpenAPI/Swagger specs (heavy)
-	reg.Register(native.NewCORS())         // host -> CORS misconfiguration findings
-	reg.Register(native.NewExposedFiles()) // host -> exposed .git/.env/backups (heavy)
-	reg.Register(native.NewTakeover())     // host -> confirmed subdomain takeover (body-signature)
-	reg.Register(native.NewVhost())        // host -> virtual hosts served off DNS (heavy)
+	reg.Register(native.NewCDNCheck())         // host -> cdn/waf/cloud verdict
+	reg.Register(native.NewTLSCert())          // host -> certificate, SAN hosts, crypto posture
+	reg.Register(native.NewHTTPProbe())        // host -> url, server/tech/headers, mined hosts/emails/secrets
+	reg.Register(native.NewFavicon())          // host -> favicon mmh3 (sibling-infra pivot)
+	reg.Register(native.NewJARM())             // host -> JARM TLS fingerprint (sibling-infra pivot, heavy)
+	reg.Register(native.NewWebSurface())       // host -> robots/sitemap/security.txt
+	reg.Register(native.NewWebSpec())          // host -> GraphQL introspection, OpenAPI/Swagger specs (heavy)
+	reg.Register(native.NewCORS())             // host -> CORS misconfiguration findings
+	reg.Register(native.NewExposedFiles())     // host -> exposed .git/.env/backups (heavy)
+	reg.Register(native.NewWebAdmin())         // host -> exposed admin/debug endpoints (heavy)
+	reg.Register(native.NewDirectoryListing()) // host -> browsable upload/backup directories (heavy)
+	reg.Register(native.NewHTTPMethods())      // host -> TRACE method / cross-site tracing (heavy)
+	reg.Register(native.NewDirBust())          // host -> hidden app/API paths from built-in wordlist (heavy)
+	reg.Register(native.NewTakeover())         // host -> confirmed subdomain takeover (body-signature)
+	reg.Register(native.NewVhost())            // host -> virtual hosts served off DNS (heavy)
 
 	// URL-level analysis.
+	reg.Register(native.NewWebCrawl())   // url -> same-host links, scripts, forms and parameters
+	reg.Register(native.NewWebVuln())    // url -> active XSS/SQLi/redirect/traversal/CSRF checks (heavy)
 	reg.Register(native.NewURLParams())  // url -> query parameters (inventory)
 	reg.Register(native.NewBypass403())  // url -> access-control bypass findings (heavy)
 	reg.Register(native.NewJSAnalysis()) // url -> JS endpoints, exposed source maps (heavy)
 
 	// IP enrichment.
-	reg.Register(native.NewASN())        // ip -> netblock, asn, operator (passive)
-	reg.Register(native.NewInternetDB()) // ip -> ports, hostnames, CPEs, known CVEs (passive)
-	reg.Register(native.NewPortScan())   // ip -> services (heavy, full mode only)
+	reg.Register(native.NewASN())         // ip -> netblock, asn, operator (passive)
+	reg.Register(native.NewInternetDB())  // ip -> ports, hostnames, CPEs, known CVEs (passive)
+	reg.Register(native.NewPortScan())    // ip -> services (heavy, full mode only)
+	reg.Register(native.NewServiceHTTP()) // service ip:port -> HTTP(S) URL on non-standard ports
 
 	// Shell-out tools: used when installed, skipped otherwise.
 	reg.Register(pdtools.NewSubfinder())    // domain -> subdomains (aggregated passive)
@@ -108,15 +117,24 @@ type Options struct {
 	Seeds       []graph.Seed
 	Brake       engine.Brake
 	PassiveOnly bool
-	// Full enables heavy sources (full port scan, brute force).
+	// Full enables heavy sources (full port scan, brute force, active web checks).
 	Full bool
 	Env  sources.Env
+	// Scope is the explicit allowlist; nil or empty allows everything.
+	Scope *scope.Policy
+	// RateLimit caps source calls per second; zero is unlimited.
+	RateLimit float64
+	// Concurrency is the number of parallel source workers; zero or one is serial.
+	Concurrency int
 }
 
 // Run builds the engine, drives it against the seeds, then correlates the graph. db
 // must already be bound to the organization (via store.DB.WithOrg). Everything is
 // written to the entity graph; match, prioritize and report read it directly.
 func Run(ctx context.Context, db *store.DB, orgID int64, o Options) (engine.Stats, error) {
+	if o.Full && (o.Scope == nil || o.Scope.Empty()) {
+		return engine.Stats{}, fmt.Errorf("recon: full mode runs active vulnerability checks and requires an explicit scope")
+	}
 	e := &engine.Engine{
 		Reg:         DefaultRegistry(),
 		Committer:   engine.NewDBCommitter(db, orgID, 0),
@@ -124,6 +142,9 @@ func Run(ctx context.Context, db *store.DB, orgID int64, o Options) (engine.Stat
 		Env:         o.Env,
 		PassiveOnly: o.PassiveOnly,
 		Full:        o.Full,
+		Scope:       o.Scope,
+		RateLimit:   o.RateLimit,
+		Concurrency: o.Concurrency,
 	}
 	stats, err := e.Run(ctx, o.Seeds)
 	if err != nil {

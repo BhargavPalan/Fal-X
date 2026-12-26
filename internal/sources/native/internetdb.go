@@ -44,6 +44,9 @@ func (s *InternetDB) Available(sources.Env) bool { return true }
 // Collect reads the IP's InternetDB record. An IP with no record (404) is not an
 // error.
 func (s *InternetDB) Collect(ctx context.Context, in graph.Entity, sink sources.Sink) error {
+	if !bareIP(in.Key) {
+		return nil
+	}
 	body, _ := getBody(ctx, s.Client, strings.TrimRight(s.BaseURL, "/")+"/"+in.Key, 2)
 	if len(body) == 0 {
 		return nil

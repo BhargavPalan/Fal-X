@@ -56,7 +56,7 @@ func TestOriginDiscovery(t *testing.T) {
 
 	scoped, _ := db.WithOrg(ctx, orgID)
 	if err := scoped.InTx(ctx, func(tx *sql.Tx) error {
-		www, err := graph.Resolve(ctx, tx, orgID, graph.TypeHost, "www.example.com", "www.example.com", 0)
+		www, err := graph.Resolve(ctx, tx, orgID, graph.TypeHost, "www.example.com", "www.example.com", 2)
 		if err != nil {
 			return err
 		}
@@ -75,7 +75,7 @@ func TestOriginDiscovery(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		originIP, err := graph.Resolve(ctx, tx, orgID, graph.TypeIP, "198.51.100.5", "198.51.100.5", 0)
+		originIP, err := graph.Resolve(ctx, tx, orgID, graph.TypeIP, "198.51.100.5", "198.51.100.5", 3)
 		if err != nil {
 			return err
 		}
@@ -110,5 +110,26 @@ func TestOriginDiscovery(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("expected an origin-ip-exposed finding, got %v", findings)
+	}
+	// Origin discovery must not reset the host's seed distance to zero, which would
+	// turn every CDN-fronted host into an attack-path entry point.
+	if err := scoped.InTx(ctx, func(tx *sql.Tx) error {
+		var dist int
+		if err := tx.QueryRowContext(ctx, "SELECT seed_distance FROM entity WHERE type='host' AND key='www.example.com'").Scan(&dist); err != nil {
+			return err
+		}
+		if dist != 2 {
+			t.Errorf("www.example.com seed_distance = %d, want 2 after origin discovery", dist)
+		}
+		var ipDist int
+		if err := tx.QueryRowContext(ctx, "SELECT seed_distance FROM entity WHERE type='ip' AND key='198.51.100.5'").Scan(&ipDist); err != nil {
+			return err
+		}
+		if ipDist != 3 {
+			t.Errorf("198.51.100.5 seed_distance = %d, want 3 after origin discovery", ipDist)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

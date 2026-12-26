@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"time"
 
 	"github.com/BhargavPalan/Fal-X/internal/graph"
 	"github.com/BhargavPalan/Fal-X/internal/logging"
@@ -78,6 +80,46 @@ func (c *DBCommitter) Commit(ctx context.Context, b *Buffer, source string, pass
 		produced = append(produced, Produced{Type: e.t, Key: e.key})
 	}
 	return produced, nil
+}
+
+// GetCached reads a passive source result from the tenant's source cache when it
+// has not expired.
+func (c *DBCommitter) GetCached(ctx context.Context, source, inputKey string) ([]byte, bool, error) {
+	var payload string
+	var fresh bool
+	err := c.DB.InTx(ctx, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `
+			SELECT payload::text, expires_at > now()
+			FROM source_cache
+			WHERE source = $1 AND input_key = $2`, source, inputKey).Scan(&payload, &fresh)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if !fresh {
+		return nil, false, nil
+	}
+	return []byte(payload), true, nil
+}
+
+// PutCached stores a passive source result for ttl. An existing entry for the
+// same source and input is replaced, so a fresh observation refreshes the cache.
+func (c *DBCommitter) PutCached(ctx context.Context, source, inputKey string, ttl time.Duration, payload []byte) error {
+	expires := time.Now().Add(ttl)
+	return c.DB.InTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO source_cache (org_id, source, input_key, expires_at, payload)
+			VALUES ($1, $2, $3, $4, $5::jsonb)
+			ON CONFLICT (org_id, source, input_key) DO UPDATE SET
+				fetched_at = now(),
+				expires_at = EXCLUDED.expires_at,
+				payload = EXCLUDED.payload`,
+			c.OrgID, source, inputKey, expires, string(payload))
+		return err
+	})
 }
 
 // realRef maps a buffer handle to the resolved database id.

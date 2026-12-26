@@ -2,12 +2,79 @@ package native
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
+
+	"github.com/BhargavPalan/Fal-X/internal/graph"
+	"github.com/BhargavPalan/Fal-X/internal/sources"
 )
+
+// newProbeClient returns the HTTP client used for probes of the target itself.
+// Certificate verification is deliberately off: a host with an expired or
+// self-signed certificate still serves content worth inspecting, and refusing to
+// look would blind every web probe to the hosts most likely to be misconfigured.
+func newProbeClient(timeout time.Duration) *http.Client {
+	base := &http.Transport{
+		Proxy:           http.ProxyFromEnvironment,
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // recon inspects hosts with invalid certificates on purpose
+	}
+	c := &http.Client{Timeout: timeout, Transport: &authTransport{base: base}}
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return http.ErrUseLastResponse
+		}
+		if env := sources.EnvFromContext(req.Context()); env.Scope != nil &&
+			!env.Scope.Allows(graph.TypeURL, req.URL.String()) {
+			// Stop at the redirect instead of following the client off the
+			// allowlisted scope; the caller records the 3xx and Location.
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}
+	return c
+}
+
+// authTransport injects the run's authentication headers into target-facing
+// requests only. The headers come from the source environment on the request
+// context, so third-party API clients that do not use this transport never see
+// the target's session credentials.
+type authTransport struct {
+	base http.RoundTripper
+}
+
+func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if env := sources.EnvFromContext(req.Context()); env.Auth != nil {
+		clone := req.Clone(req.Context())
+		env.Auth.Apply(clone)
+		req = clone
+	}
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(req)
+}
+
+// matchesPlatformSuffix reports whether target belongs to a platform named by suffix.
+// A dotted suffix matches only at a label boundary, so example.github.io matches but
+// github.io.example.com does not; a dotless fragment such as "s3-website" matches a
+// label prefix, covering regional bucket hostnames.
+func matchesPlatformSuffix(target, suffix string) bool {
+	if strings.Contains(suffix, ".") {
+		return target == suffix || strings.HasSuffix(target, "."+suffix)
+	}
+	for label := range strings.SplitSeq(target, ".") {
+		if strings.HasPrefix(label, suffix) {
+			return true
+		}
+	}
+	return false
+}
 
 // maxBody bounds a response read, so a hostile or huge endpoint cannot exhaust
 // memory. Certificate-transparency results for a large estate can be tens of MB,

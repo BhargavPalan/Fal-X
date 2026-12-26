@@ -2,7 +2,6 @@ package native
 
 import (
 	"context"
-	"crypto/tls"
 	"io"
 	"net/http"
 	"regexp"
@@ -18,6 +17,24 @@ import (
 // attributes and case.
 var titleRe = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 
+// sensitiveCookieName matches cookie names that usually carry a session or
+// credential. Only those get flag findings; analytics preferences are ignored.
+var sensitiveCookieName = regexp.MustCompile(`(?i)(sess|sid|auth|token|jwt|login|remember|csrf|xsrf)`)
+
+// sanitizeCookieName keeps a cookie name safe to store as a finding token.
+func sanitizeCookieName(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._-", r) {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() > 64 {
+		return b.String()[:64]
+	}
+	return b.String()
+}
+
 // maxProbeBody bounds how much of a page is read to find its title.
 const maxProbeBody = 256 << 10
 
@@ -32,19 +49,14 @@ type HTTPProbe struct {
 // certificates, because a recon probe must still fingerprint a host serving a
 // self-signed or expired certificate.
 func NewHTTPProbe() *HTTPProbe {
-	return &HTTPProbe{Client: &http.Client{
-		Timeout: 10 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // recon must probe hosts with invalid certs
-		},
-	}}
+	return &HTTPProbe{Client: newProbeClient(10 * time.Second)}
 }
 
 // Capability marks the probe active and consuming a host.
 func (p *HTTPProbe) Capability() sources.Capability {
 	return sources.Capability{
 		Name:     "native/http",
-		Consumes: []graph.EntityType{graph.TypeHost},
+		Consumes: []graph.EntityType{graph.TypeHost, graph.TypeIP},
 		Produces: []graph.EntityType{graph.TypeURL},
 		Passive:  false,
 		Cost:     1,
@@ -66,8 +78,9 @@ func (p *HTTPProbe) Collect(ctx context.Context, in graph.Entity, sink sources.S
 	return nil
 }
 
-// emit probes one URL and records what it found, returning whether the host
-// answered.
+// emit probes one URL and records what it found on self and the served URL,
+// returning whether the target answered. ServiceHTTP calls it too, with the
+// service entity as self, so fingerprinting and excavation are shared.
 func (p *HTTPProbe) emit(ctx context.Context, rawURL, host string, self graph.Ref, sink sources.Sink) bool {
 	r, err := p.probe(ctx, rawURL)
 	if err != nil {
@@ -95,6 +108,12 @@ func (p *HTTPProbe) emit(ctx context.Context, rawURL, host string, self graph.Re
 	for _, t := range r.tech {
 		sink.Fact(self, "tech", t, 0.9)
 	}
+	// Session-like cookies missing HttpOnly or Secure are genuine findings; only
+	// the cookie name is recorded, never its value.
+	for _, f := range r.cookieFindings {
+		sink.Fact(self, "finding", f, 0.8)
+		sink.Fact(self, "exposure", "cookie_flags", 0.8)
+	}
 	// Which hardening headers the server sets is posture worth reporting.
 	for _, h := range r.secHeaders {
 		sink.Fact(u, "sec_header", h, 1.0)
@@ -114,6 +133,7 @@ type probeResult struct {
 	body                                                        []byte
 	tech                                                        []string // software-revealing header/cookie evidence
 	secHeaders                                                  []string // hardening headers the server sets
+	cookieFindings                                              []string // session-cookie flag findings
 }
 
 // techHeaders are response headers whose value names the software or framework
@@ -157,9 +177,30 @@ func (p *HTTPProbe) probe(ctx context.Context, rawURL string) (probeResult, erro
 	}
 	// Only the cookie name is read; a cookie value may be a session token and is never
 	// stored.
+	https := resp.Request != nil && resp.Request.URL != nil && strings.EqualFold(resp.Request.URL.Scheme, "https")
+	seenFinding := map[string]bool{}
 	for _, c := range resp.Cookies() {
 		if t := cookieTech(c.Name); t != "" {
 			out.tech = append(out.tech, t)
+		}
+		if !sensitiveCookieName.MatchString(c.Name) {
+			continue
+		}
+		addFinding := func(v string) {
+			if !seenFinding[v] {
+				seenFinding[v] = true
+				out.cookieFindings = append(out.cookieFindings, v)
+			}
+		}
+		name := sanitizeCookieName(c.Name)
+		if name == "" {
+			continue
+		}
+		if !c.HttpOnly {
+			addFinding("low cookie-missing-httponly " + name)
+		}
+		if https && !c.Secure {
+			addFinding("low cookie-missing-secure " + name)
 		}
 	}
 	for _, h := range securityHeaders {
@@ -168,10 +209,36 @@ func (p *HTTPProbe) probe(ctx context.Context, rawURL string) (probeResult, erro
 		}
 	}
 	out.body, _ = io.ReadAll(io.LimitReader(resp.Body, maxProbeBody))
+	if isTLSOnlyResponse(resp.StatusCode, out.body) {
+		// A TLS listener answered a plain HTTP request with its own 400. Treating
+		// that as a successful HTTP probe would stop the scheme fallback before
+		// HTTPS is tried, and record a bogus status/title on the service.
+		return probeResult{}, io.ErrUnexpectedEOF
+	}
 	if m := titleRe.FindSubmatch(out.body); m != nil {
 		out.title = strings.Join(strings.Fields(string(m[1])), " ")
 	}
 	return out, nil
+}
+
+// isTLSOnlyResponse reports whether a 400 body is the standard rejection a TLS
+// listener gives a plain HTTP request, so the caller should retry over HTTPS.
+func isTLSOnlyResponse(status int, body []byte) bool {
+	if status != http.StatusBadRequest {
+		return false
+	}
+	s := strings.ToLower(string(body))
+	for _, phrase := range []string{
+		"client sent an http request to an https server",
+		"plain http request was sent to https port",
+		"speaking plain http to an ssl-enabled server port",
+		"you're speaking plain http to an ssl-enabled",
+	} {
+		if strings.Contains(s, phrase) {
+			return true
+		}
+	}
+	return false
 }
 
 // cookieTech maps a well-known session-cookie name to the platform that sets it, so a

@@ -35,10 +35,9 @@ type Vhost struct {
 // NewVhost returns the probe with a bounded client that does not follow redirects, so a
 // redirect is itself a distinguishing response rather than being chased away.
 func NewVhost() *Vhost {
-	return &Vhost{Client: &http.Client{
-		Timeout:       10 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	c := newProbeClient(10 * time.Second)
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &Vhost{Client: c}
 }
 
 // Capability marks it active and heavy, consuming a host and producing the virtual

@@ -24,8 +24,9 @@ var (
 )
 
 // Observations reads the software named by one attribute. key is "tech", for a
-// detected technology written "Name:version" or just "Name", or "server", for a
-// Server header such as "Apache/2.4.7 (Ubuntu)".
+// detected technology written in the several shapes scanners use ("Name:version",
+// "Name/version", "Product version", or just "Name"), "server", for a Server header
+// such as "Apache/2.4.7 (Ubuntu)", or "service", for an nmap service banner.
 func Observations(key, value string) []Software {
 	value = strings.TrimSpace(value)
 	if value == "" {
@@ -33,14 +34,83 @@ func Observations(key, value string) []Software {
 	}
 	switch key {
 	case "tech":
-		name, version, _ := strings.Cut(value, ":")
-		return []Software{{Name: strings.TrimSpace(name), Version: cleanVersion(version), Evidence: value}}
+		return fromTech(value)
 	case "server":
 		return fromServerHeader(value)
 	case "service":
 		return fromNmap(value)
 	}
 	return nil
+}
+
+// serviceProtocols are the leading protocol words fingerprintx and nmap put in front
+// of a product name. They are not part of the product identity, so they are dropped
+// when a tech string carries them ("ssh OpenSSH 8.9" names OpenSSH).
+var serviceProtocols = map[string]bool{
+	"ssh": true, "smtp": true, "ftp": true, "rdp": true, "mysql": true, "redis": true,
+	"ldap": true, "smb": true, "mongodb": true, "postgresql": true, "mssql": true,
+	"telnet": true, "vnc": true, "imap": true, "pop3": true,
+}
+
+func stripProtocol(fields []string) []string {
+	if len(fields) > 1 && serviceProtocols[strings.ToLower(fields[0])] {
+		return fields[1:]
+	}
+	return fields
+}
+
+// splitVersioned splits value at sep when the suffix looks like a version, keeping
+// the whole value as a name when it does not (so "HTTP/3" is not read as product
+// HTTP version 3).
+func splitVersioned(value, sep string) (name, version string, ok bool) {
+	i := strings.LastIndex(value, sep)
+	if i <= 0 || i+len(sep) >= len(value) {
+		return "", "", false
+	}
+	v := cleanVersion(value[i+len(sep):])
+	if v == "" {
+		return "", "", false
+	}
+	return strings.TrimSpace(value[:i]), v, true
+}
+
+// fromTech reads the formats scanners and response headers use for technology
+// evidence: "Name:version", "Name/version", "Name_version", "Product version", and
+// bare names without a version.
+func fromTech(value string) []Software {
+	if name, ver, ok := strings.Cut(value, ":"); ok {
+		return []Software{{Name: strings.TrimSpace(name), Version: cleanVersion(ver), Evidence: value}}
+	}
+	for _, sep := range []string{"/", "_"} {
+		if name, ver, ok := splitVersioned(value, sep); ok && name != "" {
+			name = strings.Join(stripProtocol(strings.Fields(name)), " ")
+			if name != "" {
+				return []Software{{Name: name, Version: ver, Evidence: value}}
+			}
+		}
+	}
+	fields := strings.Fields(value)
+	if len(fields) == 1 {
+		return []Software{{Name: value, Evidence: value}}
+	}
+	// A trailing version token may carry an underscore product separator, as in
+	// "ssh OpenSSH_8.9".
+	last := fields[len(fields)-1]
+	ver := cleanVersion(last)
+	nameFields := fields[:len(fields)-1]
+	if ver == "" {
+		if a, b, ok := splitVersioned(last, "_"); ok && a != "" {
+			ver = b
+			nameFields = append(append([]string{}, nameFields...), a)
+		}
+	}
+	if ver != "" {
+		name := strings.Join(stripProtocol(nameFields), " ")
+		if name != "" {
+			return []Software{{Name: name, Version: ver, Evidence: value}}
+		}
+	}
+	return []Software{{Name: strings.Join(stripProtocol(fields), " "), Evidence: value}}
 }
 
 // fromNmap reads "<service> <product> <version> <notes>" as the asset import stores
@@ -65,11 +135,24 @@ func fromNmap(value string) []Software {
 	return []Software{{Name: strings.Join(name, " "), Evidence: value, Distro: distro}}
 }
 
-// fromServerHeader reads "product/version product/version (comment)" tokens.
+// fromServerHeader reads "product/version product/version (comment)" tokens, and
+// falls back to the space-separated shape for headers such as "Apache 2.4.49".
 func fromServerHeader(header string) []Software {
 	distro := ""
+	clean := strings.TrimSpace(stripComments(header, &distro))
+	if clean == "" {
+		return nil
+	}
+	if !strings.Contains(clean, "/") {
+		out := fromTech(clean)
+		for i := range out {
+			out[i].Evidence = header
+			out[i].Distro = distro
+		}
+		return out
+	}
 	var out []Software
-	for field := range strings.FieldsSeq(stripComments(header, &distro)) {
+	for field := range strings.FieldsSeq(clean) {
 		name, version, _ := strings.Cut(field, "/")
 		if name == "" {
 			continue

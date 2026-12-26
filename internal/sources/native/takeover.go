@@ -56,7 +56,7 @@ type Takeover struct {
 
 // NewTakeover returns a takeover confirmer using the system resolver.
 func NewTakeover() *Takeover {
-	return &Takeover{Resolver: net.DefaultResolver, Client: &http.Client{Timeout: 10 * time.Second}}
+	return &Takeover{Resolver: net.DefaultResolver, Client: newProbeClient(10 * time.Second)}
 }
 
 // Capability marks it active, consuming a host and producing findings.
@@ -100,7 +100,7 @@ func (t *Takeover) Collect(ctx context.Context, in graph.Entity, sink sources.Si
 func takeoverSigForTarget(target string) *takeoverSig {
 	for i := range takeoverSigs {
 		s := &takeoverSigs[i]
-		if target == s.suffix || strings.HasSuffix(target, "."+s.suffix) || strings.Contains(target, s.suffix) {
+		if matchesPlatformSuffix(target, s.suffix) {
 			return s
 		}
 	}

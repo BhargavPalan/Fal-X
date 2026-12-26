@@ -34,7 +34,7 @@ func NewJARM() *JARM { return &JARM{Timeout: 10 * time.Second} }
 func (j *JARM) Capability() sources.Capability {
 	return sources.Capability{
 		Name:     "native/jarm",
-		Consumes: []graph.EntityType{graph.TypeHost},
+		Consumes: []graph.EntityType{graph.TypeHost, graph.TypeIP},
 		Produces: []graph.EntityType{},
 		Passive:  false,
 		Heavy:    true, // ten connections per host

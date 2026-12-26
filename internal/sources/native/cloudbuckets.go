@@ -51,7 +51,11 @@ func (c *CloudBuckets) Capability() sources.Capability {
 func (c *CloudBuckets) Available(sources.Env) bool { return true }
 
 // listMarker is the XML element a public S3/GCS bucket returns when it lists.
-const listMarker = "<ListBucketResult"
+// Azure Blob uses a different envelope for the same listing response.
+const (
+	listMarker      = "<ListBucketResult"
+	azureListMarker = "<EnumerationResults"
+)
 
 // Collect generates candidate names from the domain's base label and probes each on
 // S3, GCS and Azure.
@@ -84,8 +88,12 @@ func (c *CloudBuckets) probe(ctx context.Context, name string, self graph.Ref, s
 		{"azure-blob", "https://" + name + ".blob.core.windows.net/" + name + "?restype=container&comp=list"},
 	} {
 		body, status := c.get(ctx, p.url)
+		marker := listMarker
+		if p.provider == "azure-blob" {
+			marker = azureListMarker
+		}
 		switch {
-		case status == http.StatusOK && bytes.Contains(body, []byte(listMarker)):
+		case status == http.StatusOK && bytes.Contains(body, []byte(marker)):
 			emitBucket(name, p.provider, "public", sink)
 			sink.Fact(self, "finding", "high open-cloud-bucket "+p.provider, 0.8)
 		case status == http.StatusForbidden || status == http.StatusConflict:

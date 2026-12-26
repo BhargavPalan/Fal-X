@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -50,7 +51,7 @@ func (r *RDAP) Available(sources.Env) bool { return true }
 func (r *RDAP) Collect(ctx context.Context, in graph.Entity, sink sources.Sink) error {
 	// Many domains lack an RDAP record (a 404), which is not a failure, so the error
 	// is ignored and parsing proceeds only when a body came back.
-	body, _ := getBody(ctx, r.Client, strings.TrimRight(r.BaseURL, "/")+"/domain/"+in.Key, 2)
+	body, _ := getBody(ctx, r.Client, strings.TrimRight(r.BaseURL, "/")+"/domain/"+url.PathEscape(in.Key), 2)
 	if len(body) == 0 {
 		return nil
 	}

@@ -30,7 +30,7 @@ func NewCDNCheck() *CDNCheck { return &CDNCheck{Resolver: net.DefaultResolver} }
 func (c *CDNCheck) Capability() sources.Capability {
 	return sources.Capability{
 		Name:     "native/cdncheck",
-		Consumes: []graph.EntityType{graph.TypeHost},
+		Consumes: []graph.EntityType{graph.TypeHost, graph.TypeIP},
 		Produces: []graph.EntityType{},
 		Passive:  false,
 		Cost:     1,
@@ -122,7 +122,7 @@ var cdnRules = []cdnRule{
 // strings when none match.
 func classifyCDN(target string) (provider, category string) {
 	for _, r := range cdnRules {
-		if target == r.suffix || strings.HasSuffix(target, "."+r.suffix) || strings.Contains(target, r.suffix) {
+		if matchesPlatformSuffix(target, r.suffix) {
 			return r.provider, r.category
 		}
 	}

@@ -70,7 +70,7 @@ func NewHackerTarget() sources.Source {
 	return &passiveSubs{
 		name:   "passive/hackertarget",
 		client: newClient(),
-		build:  func(d string) string { return "https://api.hackertarget.com/hostsearch/?q=" + d },
+		build:  func(d string) string { return "https://api.hackertarget.com/hostsearch/?q=" + url.QueryEscape(d) },
 		parse:  parseHostComma,
 	}
 }
@@ -81,7 +81,7 @@ func NewOTX() sources.Source {
 		name:   "passive/otx",
 		client: newClient(),
 		build: func(d string) string {
-			return fmt.Sprintf("https://otx.alienvault.com/api/v1/indicators/domain/%s/passive_dns", d)
+			return fmt.Sprintf("https://otx.alienvault.com/api/v1/indicators/domain/%s/passive_dns", url.PathEscape(d))
 		},
 		parse: parseOTX,
 	}

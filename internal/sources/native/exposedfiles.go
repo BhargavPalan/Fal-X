@@ -27,11 +27,21 @@ var sensitiveFiles = []sensitiveFile{
 	{"/.git/HEAD", "ref:", "exposed_git", "high exposed-git-repository"},
 	{"/.env", "=", "exposed_env", "high exposed-env-file"},
 	{"/.svn/entries", "dir", "exposed_svn", "medium exposed-svn-repository"},
+	{"/.hg/requires", "dotencode", "exposed_hg", "medium exposed-hg-repository"},
 	{"/.aws/credentials", "aws_access_key", "exposed_secret", "high exposed-aws-credentials"},
 	{"/config.php.bak", "<?php", "exposed_backup", "high exposed-source-backup"},
+	{"/config.php~", "<?php", "exposed_backup", "high exposed-source-backup"},
+	{"/wp-config.php.bak", "DB_PASSWORD", "exposed_backup", "high exposed-source-backup"},
+	{"/wp-config.php~", "DB_PASSWORD", "exposed_backup", "high exposed-source-backup"},
 	{"/web.config.bak", "<configuration", "exposed_backup", "high exposed-source-backup"},
+	{"/backup.sql", "CREATE TABLE", "exposed_backup", "high exposed-source-backup"},
+	{"/dump.sql", "INSERT INTO", "exposed_backup", "high exposed-source-backup"},
+	{"/docker-compose.yml", "services:", "exposed_config", "medium exposed-config-file"},
+	{"/WEB-INF/web.xml", "<web-app", "exposed_config", "medium exposed-config-file"},
+	{"/META-INF/MANIFEST.MF", "Manifest-Version", "exposed_config", "low exposed-config-file"},
 	{"/phpinfo.php", "phpinfo()", "exposed_phpinfo", "medium exposed-phpinfo"},
 	{"/server-status", "Apache Server Status", "exposed_status", "medium exposed-server-status"},
+	{"/nginx_status", "Active connections:", "exposed_status", "medium exposed-nginx-status"},
 	{"/actuator/env", "\"propertySources\"", "exposed_actuator", "high exposed-spring-actuator"},
 	{"/.DS_Store", "Bud1", "exposed_dsstore", "low exposed-ds-store"},
 }
@@ -58,14 +68,14 @@ type ExposedFiles struct {
 
 // NewExposedFiles returns the probe with a bounded client.
 func NewExposedFiles() *ExposedFiles {
-	return &ExposedFiles{Client: &http.Client{Timeout: 10 * time.Second}}
+	return &ExposedFiles{Client: newProbeClient(10 * time.Second)}
 }
 
 // Capability marks it active, consuming a host and producing findings.
 func (p *ExposedFiles) Capability() sources.Capability {
 	return sources.Capability{
 		Name:     "native/exposedfiles",
-		Consumes: []graph.EntityType{graph.TypeHost},
+		Consumes: []graph.EntityType{graph.TypeHost, graph.TypeIP, graph.TypeService},
 		Produces: []graph.EntityType{graph.TypeFinding},
 		Passive:  false,
 		Heavy:    true, // a dozen probes per host, so reserved for full mode
@@ -87,7 +97,11 @@ func (p *ExposedFiles) Collect(ctx context.Context, in graph.Entity, sink source
 	if !ok {
 		return nil // the host serves no web, or answers 200 to a random path (soft 404)
 	}
-	self := sink.Entity(graph.TypeHost, host, host)
+	typ := in.Type
+	if typ == "" {
+		typ = graph.TypeHost
+	}
+	self := sink.Entity(typ, host, host)
 	for _, f := range sensitiveFiles {
 		body, status := p.get(ctx, base+f.path)
 		if status != http.StatusOK || !bytes.Contains(body, []byte(f.signature)) {

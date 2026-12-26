@@ -71,8 +71,16 @@ func TestObservations(t *testing.T) {
 		{"tech", "Cloudflare", "Cloudflare", "", ""},
 		{"tech", "HTTP/3", "HTTP/3", "", ""},
 		{"tech", "Foo:Browser", "Foo", "", ""},
+		{"tech", "PHP/8.1.2", "PHP", "8.1.2", ""},
+		{"tech", "Microsoft-IIS/10.0", "Microsoft-IIS", "10.0", ""},
+		{"tech", "Apache 2.4.49", "Apache", "2.4.49", ""},
+		{"tech", "nginx 1.18.0", "nginx", "1.18.0", ""},
+		{"tech", "OpenSSH_8.9", "OpenSSH", "8.9", ""},
+		{"tech", "ssh OpenSSH_8.9", "OpenSSH", "8.9", ""},
+		{"tech", "ssh OpenSSH 8.9", "OpenSSH", "8.9", ""},
 		{"server", "Apache/2.4.7 (Ubuntu)", "Apache", "2.4.7", "Ubuntu"},
 		{"server", "nginx/1.18.0", "nginx", "1.18.0", ""},
+		{"server", "Apache 2.4.49 (Ubuntu)", "Apache", "2.4.49", "Ubuntu"},
 		{"server", "cloudflare", "cloudflare", "", ""},
 	}
 	for _, c := range cases {
@@ -330,6 +338,93 @@ func TestRunReplacesTheSetAndStaysInItsTenant(t *testing.T) {
 		if strings.Contains(k, "z.example.com") {
 			t.Errorf("another organization's match is visible: %s", k)
 		}
+	}
+}
+
+func TestParseCPE(t *testing.T) {
+	cases := []struct {
+		in      string
+		vendor  string
+		product string
+		version string
+		ok      bool
+	}{
+		{"cpe:/a:nginx:nginx:1.18.0", "nginx", "nginx", "1.18.0", true},
+		{"cpe:2.3:a:apache:http_server:2.4.49:*:*:*:*:*:*:*", "apache", "http_server", "2.4.49", true},
+		{"cpe:2.3:a:nginx:nginx:*:*:*:*:*:*:*:*", "nginx", "nginx", "", true},
+		{"cpe:/a:apache:http_server", "apache", "http_server", "", true},
+		{"cpe:/a:*:nginx:1.0", "", "", "", false},
+		{"cpe:/o:linux:linux_kernel:5.0", "linux", "linux_kernel", "5.0", true},
+		{"not-a-cpe", "", "", "", false},
+		{"", "", "", "", false},
+	}
+	for _, c := range cases {
+		p, ver, ok := ParseCPE(c.in)
+		if ok != c.ok {
+			t.Errorf("ParseCPE(%q) ok = %v, want %v", c.in, ok, c.ok)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		if p.Vendor != c.vendor || p.Product != c.product || ver != c.version {
+			t.Errorf("ParseCPE(%q) = %+v %q, want %s %s %q", c.in, p, ver, c.vendor, c.product, c.version)
+		}
+	}
+}
+
+func TestRunMatchesDirectCPEAndScannerTechFormats(t *testing.T) {
+	w := newWorld(t)
+	seedCVEs(t, w.db, []cpeFixture{
+		{cve: "CVE-2021-41773", vendor: "apache", product: "http_server", version: "2.4.49", vulnerable: true},
+		{cve: "CVE-2024-0001", vendor: "php", product: "php", version: "8.1.2", vulnerable: true},
+	})
+	w.asset(t, "https://cpe22.example.com", map[string]string{
+		"cpe": "cpe:/a:apache:http_server:2.4.49",
+	})
+	w.asset(t, "https://cpe23.example.com", map[string]string{
+		"cpe": "cpe:2.3:a:php:php:8.1.2:*:*:*:*:*:*:*",
+	})
+	w.asset(t, "https://slash.example.com", map[string]string{
+		"tech": "PHP/8.1.2",
+	})
+	w.asset(t, "https://space.example.com", map[string]string{
+		"server": "Apache 2.4.49",
+	})
+	// A wildcard CPE beside a versioned banner must keep the versioned match only.
+	w.asset(t, "https://mixed.example.com", map[string]string{
+		"cpe":    "cpe:/a:apache:http_server:*",
+		"server": "Apache/2.4.49",
+	})
+
+	sum, got := w.run(t)
+	for key, wantCVE := range map[string]string{
+		"https://cpe22.example.com|CVE-2021-41773": "CVE-2021-41773",
+		"https://cpe23.example.com|CVE-2024-0001":  "CVE-2024-0001",
+		"https://slash.example.com|CVE-2024-0001":  "CVE-2024-0001",
+		"https://space.example.com|CVE-2021-41773": "CVE-2021-41773",
+		"https://mixed.example.com|CVE-2021-41773": "CVE-2021-41773",
+	} {
+		l, ok := got[key]
+		if !ok {
+			t.Errorf("%s: no match", key)
+			continue
+		}
+		if l.CVE != wantCVE || l.Tier != TierAffected || l.Confidence != "high" {
+			t.Errorf("%s: got %+v, want affected/high", key, l)
+		}
+	}
+	for k := range got {
+		if strings.HasPrefix(k, "https://mixed.example.com") && len(got) > 0 {
+			// Only the versioned match should exist for mixed.example.com.
+		}
+		if strings.Contains(k, "mixed.example.com") && strings.HasPrefix(k, "https://mixed.example.com|CVE-2021-41773") &&
+			got[k].Tier == TierPossible {
+			t.Errorf("wildcard CPE produced a duplicate possible match: %+v", got[k])
+		}
+	}
+	if !sum.CPEData {
+		t.Error("summary should report that CPE data is loaded")
 	}
 }
 

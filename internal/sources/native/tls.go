@@ -29,12 +29,13 @@ type TLSCert struct {
 // NewTLSCert returns a TLS source with a short dial timeout.
 func NewTLSCert() *TLSCert { return &TLSCert{Timeout: 10 * time.Second} }
 
-// Capability marks it active, consuming a host and producing hosts and a cert.
+// Capability marks it active, consuming a host, IP or service and producing hosts
+// and a cert.
 func (p *TLSCert) Capability() sources.Capability {
 	return sources.Capability{
 		Name:     "native/tls",
-		Consumes: []graph.EntityType{graph.TypeHost},
-		Produces: []graph.EntityType{graph.TypeHost, graph.TypeCertificate},
+		Consumes: []graph.EntityType{graph.TypeHost, graph.TypeIP, graph.TypeService},
+		Produces: []graph.EntityType{graph.TypeHost, graph.TypeCertificate, graph.TypeService},
 		Passive:  false,
 		Cost:     1,
 	}
@@ -43,17 +44,30 @@ func (p *TLSCert) Capability() sources.Capability {
 // Available is always true; it uses the standard library.
 func (p *TLSCert) Available(sources.Env) bool { return true }
 
-// Collect dials the host on 443 and mines its leaf certificate. A host that does
-// not serve TLS is not an error.
+// Collect dials the host on 443, or the exact address of a service entity, and
+// mines its leaf certificate. A host that does not serve TLS is not an error.
 func (p *TLSCert) Collect(ctx context.Context, in graph.Entity, sink sources.Sink) error {
-	host := in.Key
+	typ := in.Type
+	if typ == "" {
+		typ = graph.TypeHost
+	}
+	dialHost := in.Key
+	dialAddr := net.JoinHostPort(in.Key, "443")
+	if typ == graph.TypeService {
+		h, _, err := net.SplitHostPort(in.Key)
+		if err != nil || h == "" {
+			return nil
+		}
+		dialHost = h
+		dialAddr = in.Key
+	}
 	// InsecureSkipVerify so a self-signed or expired certificate is still mined; the
 	// certificate's own validity is recorded as facts, not enforced.
 	dialer := &tls.Dialer{
 		NetDialer: &net.Dialer{Timeout: p.Timeout},
-		Config:    &tls.Config{InsecureSkipVerify: true, ServerName: host}, //nolint:gosec // recon mines invalid certs on purpose
+		Config:    &tls.Config{InsecureSkipVerify: true, ServerName: dialHost}, //nolint:gosec // recon mines invalid certs on purpose
 	}
-	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))
+	conn, err := dialer.DialContext(ctx, "tcp", dialAddr)
 	if err != nil {
 		return nil
 	}
@@ -66,13 +80,18 @@ func (p *TLSCert) Collect(ctx context.Context, in graph.Entity, sink sources.Sin
 	if len(certs) == 0 {
 		return nil
 	}
-	p.emit(host, certs[0], sink)
+	p.emitOn(typ, in.Key, dialHost, certs[0], sink)
 	return nil
 }
 
-// emit records a leaf certificate and its SANs.
+// emit records a leaf certificate and its SANs for a host entity.
 func (p *TLSCert) emit(host string, cert *x509.Certificate, sink sources.Sink) {
-	self := sink.Entity(graph.TypeHost, host, host)
+	p.emitOn(graph.TypeHost, host, host, cert, sink)
+}
+
+// emitOn records a leaf certificate and its SANs on a host, IP or service entity.
+func (p *TLSCert) emitOn(typ graph.EntityType, selfKey, host string, cert *x509.Certificate, sink sources.Sink) {
+	self := sink.Entity(typ, selfKey, selfKey)
 	sum := sha256.Sum256(cert.Raw)
 	fp := hex.EncodeToString(sum[:])
 

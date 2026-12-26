@@ -34,4 +34,27 @@ func TestDefaultRegistryWiresNewSources(t *testing.T) {
 	if !has(reg.For(graph.TypeURL), "native/jsanalysis") {
 		t.Error("native/jsanalysis is not indexed under url")
 	}
+	if !has(reg.For(graph.TypeURL), "native/webcrawl") {
+		t.Error("native/webcrawl is not indexed under url")
+	}
+	if !has(reg.For(graph.TypeHost), "native/webadmin") {
+		t.Error("native/webadmin is not indexed under host")
+	}
+	if !has(reg.For(graph.TypeURL), "native/webvuln") {
+		t.Error("native/webvuln is not indexed under url")
+	}
+	// An IP seed must reach the web probes too, not only port scanning.
+	for _, name := range []string{"native/http", "native/webadmin", "native/exposedfiles", "native/cors", "native/tls"} {
+		if !has(reg.For(graph.TypeIP), name) {
+			t.Errorf("%s is not indexed under ip", name)
+		}
+	}
+	if !has(reg.For(graph.TypeService), "native/servicehttp") {
+		t.Error("native/servicehttp is not indexed under service")
+	}
+	for _, name := range []string{"native/dirbust", "native/httpmethods"} {
+		if !has(reg.For(graph.TypeHost), name) {
+			t.Errorf("%s is not indexed under host", name)
+		}
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/BhargavPalan/Fal-X/internal/graph"
+	"github.com/BhargavPalan/Fal-X/internal/sources"
 )
 
 // fakeRunner returns canned output and records how it was called.
@@ -14,10 +15,12 @@ type fakeRunner struct {
 	gotName  string
 	gotArgs  []string
 	gotStdin []byte
+	calls    int
 }
 
 func (f *fakeRunner) Run(_ context.Context, name string, args []string, stdin []byte) ([]byte, error) {
 	f.gotName, f.gotArgs, f.gotStdin = name, args, stdin
+	f.calls++
 	return f.out, nil
 }
 
@@ -125,6 +128,60 @@ func TestNucleiParsesFindings(t *testing.T) {
 	}
 	if !rec.hasFact("finding", "high CVE-2021-41773 Apache Path Traversal") {
 		t.Errorf("expected nuclei finding, facts=%+v", rec.facts)
+	}
+}
+
+func TestNucleiIngestsTemplateMetadataAndAuth(t *testing.T) {
+	r := &fakeRunner{out: []byte(`{"template-id":"CVE-2024-0001","template-path":"http/cves/2024/CVE-2024-0001.yaml","matcher-name":"body","matched-at":"https://x/app","type":"http","extracted-results":["secret-token"],"info":{"name":"Example Bug","severity":"high","description":"A bug.","tags":["cve","exposure"],"reference":["https://example.test/advisory"],"classification":{"cve-id":["CVE-2024-0001"],"cwe-id":["CWE-79"],"cvss-score":8.1,"cvss-metrics":"CVSS:3.1/AV:N","epss-score":0.4,"epss-percentile":0.9}}}` + "\n")}
+	n := &Nuclei{Runner: r}
+	ctx := sources.WithEnv(context.Background(), sources.Env{
+		Auth:            &sources.Auth{Headers: map[string]string{"Authorization": "Bearer tok"}},
+		NucleiSeverity:  "high,critical",
+		NucleiTags:      "exposure,misconfig",
+		NucleiTemplates: []string{"http/exposures,http/misconfiguration", "http/exposed-panels"},
+	})
+	rec := &recSink{}
+	if err := n.Collect(ctx, graph.Entity{Type: graph.TypeURL, Key: "https://x"}, rec); err != nil {
+		t.Fatal(err)
+	}
+	if !argvHas(r.gotArgs, "-H", "Authorization: Bearer tok", "-ni", "-duc", "-u", "https://x",
+		"-severity", "high,critical", "-tags", "exposure,misconfig",
+		"-t", resolveTemplatePath("http/exposures"),
+		"-t", resolveTemplatePath("http/misconfiguration"),
+		"-t", resolveTemplatePath("http/exposed-panels")) {
+		t.Errorf("auth, safety, filter or target flags missing from argv: %v", r.gotArgs)
+	}
+	// A second URL on the same host reuses the first nuclei pass rather than
+	// running the whole template set again.
+	if err := n.Collect(ctx, graph.Entity{Type: graph.TypeURL, Key: "https://x/another/page"}, rec); err != nil {
+		t.Fatal(err)
+	}
+	if r.calls != 1 {
+		t.Errorf("nuclei ran %d times for one host, want 1", r.calls)
+	}
+	if !rec.hasFact("finding", "high CVE-2024-0001:body Example Bug") {
+		t.Errorf("expected matcher-qualified finding, facts=%+v", rec.facts)
+	}
+	if !rec.hasEntity(graph.TypeFinding, "CVE-2024-0001:body") {
+		t.Errorf("expected a finding entity for template metadata, entities=%+v", rec.entities)
+	}
+	for _, f := range []struct{ k, v string }{
+		{"cve", "CVE-2024-0001"},
+		{"cwe", "CWE-79"},
+		{"tag", "exposure"},
+		{"reference", "https://example.test/advisory"},
+		{"cvss_score", "8.1"},
+		{"extracted", "secret-token"},
+		{"matched_at", "https://x/app"},
+		{"severity", "high"},
+		{"template_path", "http/cves/2024/CVE-2024-0001.yaml"},
+	} {
+		if !rec.hasFact(f.k, f.v) {
+			t.Errorf("missing metadata fact %s=%q, facts=%+v", f.k, f.v, rec.facts)
+		}
+	}
+	if len(rec.edges) != 1 || rec.edges[0] != graph.RelHasFinding {
+		t.Errorf("expected has_finding edge, edges=%+v", rec.edges)
 	}
 }
 

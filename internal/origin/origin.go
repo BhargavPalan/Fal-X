@@ -75,11 +75,13 @@ func Run(ctx context.Context, db *store.DB, orgID int64, prober Prober) error {
 
 	return db.InTx(ctx, func(tx *sql.Tx) error {
 		for _, h := range hits {
-			host, err := graph.Resolve(ctx, tx, orgID, graph.TypeHost, h.host, h.host, 0)
+			// Origin discovery is an analysis pass, not a new seed: keep the host's
+			// existing distance so it does not become an attack-path entry point.
+			host, err := graph.Resolve(ctx, tx, orgID, graph.TypeHost, h.host, h.host, graph.KeepSeedDistance)
 			if err != nil {
 				return err
 			}
-			ip, err := graph.Resolve(ctx, tx, orgID, graph.TypeIP, h.ip, h.ip, 0)
+			ip, err := graph.Resolve(ctx, tx, orgID, graph.TypeIP, h.ip, h.ip, graph.KeepSeedDistance)
 			if err != nil {
 				return err
 			}

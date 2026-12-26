@@ -7,16 +7,29 @@ import (
 	"github.com/BhargavPalan/Fal-X/internal/graph"
 )
 
-func TestPermuteEmitsCandidates(t *testing.T) {
-	p := &Permute{Resolver: fakeResolver{}, Tokens: []string{"dev", "admin", "api"}}
+func TestPermuteEmitsOnlyResolvingCandidates(t *testing.T) {
+	p := &Permute{
+		Resolver: fakeResolver{hosts: map[string][]string{
+			"dev.example.com":   {"192.0.2.1"},
+			"admin.example.com": {"192.0.2.2"},
+			"api.example.com":   {"192.0.2.3"},
+		}},
+		Tokens: []string{"dev", "admin", "api", "does-not-exist"},
+	}
 	s := &recSink{}
 	if err := p.Collect(context.Background(), graph.Entity{Type: graph.TypeDomain, Key: "example.com"}, s); err != nil {
 		t.Fatal(err)
 	}
 	for _, h := range []string{"dev.example.com", "admin.example.com", "api.example.com"} {
 		if !s.hasEntity(graph.TypeHost, h) {
-			t.Errorf("expected candidate %q, entities=%+v", h, s.entities)
+			t.Errorf("expected resolved candidate %q, entities=%+v", h, s.entities)
 		}
+	}
+	if !s.hasEntity(graph.TypeIP, "192.0.2.1") {
+		t.Errorf("expected the resolved candidate's address, entities=%+v", s.entities)
+	}
+	if s.hasEntity(graph.TypeHost, "does-not-exist.example.com") {
+		t.Errorf("a non-resolving guess must not reach the graph, entities=%+v", s.entities)
 	}
 }
 

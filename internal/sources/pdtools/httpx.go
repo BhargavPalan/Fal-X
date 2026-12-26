@@ -49,6 +49,7 @@ func (h *HTTPX) Collect(ctx context.Context, in graph.Entity, sink sources.Sink)
 	}
 	args := []string{"-silent", "-json", "-no-color", "-status-code", "-title",
 		"-web-server", "-tech-detect", "-favicon", "-timeout", "10"}
+	args = append(args, authArgs(ctx)...)
 	out, err := h.Runner.Run(ctx, "httpx", args, []byte(in.Key+"\n"))
 	if err != nil {
 		return err

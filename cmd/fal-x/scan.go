@@ -4,15 +4,19 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net"
 	"net/netip"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/BhargavPalan/Fal-X/internal/engine"
 	"github.com/BhargavPalan/Fal-X/internal/graph"
 	"github.com/BhargavPalan/Fal-X/internal/logging"
 	"github.com/BhargavPalan/Fal-X/internal/recon"
+	"github.com/BhargavPalan/Fal-X/internal/sources"
 )
 
 // runScan drives the self-driving recon engine against one or more seeds, writing
@@ -29,7 +33,19 @@ func runScan(ctx context.Context, args []string) error {
 	quiet := fs.Bool("quiet", false, "log errors only")
 	debug := fs.Bool("debug", false, "verbose internal logging")
 	asJSON := fs.Bool("json", false, "machine-readable logging")
-	if err := parseFlags(fs, "fal-x scan <domain|host|ip|cidr|asn>... [--mode] [--depth N] [--budget N] [--org slug]", args); err != nil {
+	var scopeValues multiFlag
+	fs.Var(&scopeValues, "scope", "scope allowlist: domain, host, IP, CIDR or URL (repeatable, comma-separated; required for --mode full)")
+	scopeFile := fs.String("scope-file", "", "file of scope allowlist entries, one per line")
+	rateLimit := fs.Float64("rate-limit", 0, "maximum source calls per second (0 = unlimited)")
+	concurrency := fs.Int("concurrency", 0, "parallel source workers (0 = machine-sized default)")
+	toolTimeout := fs.Duration("tool-timeout", 2*time.Minute, "maximum runtime for each shell-out tool (0 = tool runner default)")
+	nucleiSeverity := fs.String("nuclei-severity", "medium,high,critical", "comma-separated nuclei severities")
+	nucleiTags := fs.String("nuclei-tags", "", "comma-separated nuclei tags to include")
+	var nucleiTemplates multiFlag
+	fs.Var(&nucleiTemplates, "nuclei-templates", "nuclei template path or name to include (repeatable, comma-separated)")
+	var auth authFlags
+	addAuthFlags(fs, &auth)
+	if err := parseFlags(fs, "fal-x scan <domain|host|url|ip|cidr|asn>... [--mode] [--depth N] [--budget N] [--org slug] [--scope value]", args); err != nil {
 		return err
 	}
 
@@ -47,15 +63,43 @@ func runScan(ctx context.Context, args []string) error {
 		seeds = append(seeds, seedsFor(a)...)
 	}
 	if len(seeds) == 0 {
-		return logging.Usagef("scan needs at least one target (domain, host, IP, CIDR or ASN)")
+		return logging.Usagef("scan needs at least one target (domain, host, URL, IP, CIDR or ASN)")
+	}
+	if *rateLimit < 0 {
+		return logging.Usagef("--rate-limit cannot be negative")
+	}
+	if *concurrency < 0 {
+		return logging.Usagef("--concurrency cannot be negative")
+	}
+	if *toolTimeout < 0 {
+		return logging.Usagef("--tool-timeout cannot be negative")
+	}
+	workers := *concurrency
+	if workers == 0 {
+		workers = engine.DefaultConcurrency()
+	}
+	policy, err := buildScope(scopeValues, *scopeFile)
+	if err != nil {
+		return err
+	}
+	if *mode == "full" && policy.Empty() {
+		return logging.Usagef("full mode runs active vulnerability checks; pass --scope <domain|cidr> or --scope-file")
+	}
+	if seeds, err = scopeSeeds(policy, seeds); err != nil {
+		return err
 	}
 
 	// Logging flags work after the command name too, so "fal-x scan host --quiet"
 	// behaves as expected.
 	applyLogging(&globals{debug: *debug, quiet: *quiet, json: *asJSON})
 
+	env, err := loadSourceEnv()
+	if err != nil {
+		return err
+	}
+
 	if *dryRun {
-		printScanPlan(seeds, *mode, *depth, *budget, *fanout)
+		printScanPlan(seeds, *mode, *depth, *budget, *fanout, env)
 		return nil
 	}
 
@@ -73,6 +117,15 @@ func runScan(ctx context.Context, args []string) error {
 	if err != nil {
 		return logging.Runtimef("%v", err)
 	}
+	authCfg, err := auth.build(ctx, env)
+	if err != nil {
+		return err
+	}
+	env.Auth = authCfg
+	env.ToolTimeout = *toolTimeout
+	env.NucleiSeverity = *nucleiSeverity
+	env.NucleiTags = *nucleiTags
+	env.NucleiTemplates = nucleiTemplates
 
 	logging.Info("scan starting: %d seed(s), mode %s", len(seeds), *mode)
 	stats, err := recon.Run(ctx, scoped, id, recon.Options{
@@ -80,14 +133,22 @@ func runScan(ctx context.Context, args []string) error {
 		Brake:       engine.Brake{MaxDepth: *depth, Budget: *budget, MaxFanout: *fanout},
 		PassiveOnly: passiveOnly,
 		Full:        *mode == "full",
+		Env:         env,
+		Scope:       policy,
+		RateLimit:   *rateLimit,
+		Concurrency: workers,
 	})
 	if err != nil {
 		return logging.Runtimef("%v", err)
 	}
 
-	logging.Ok("scan complete: %d entities worked, %d source runs, %d discovered, %d source error(s)",
-		stats.Jobs, stats.Collects, stats.Produced, stats.Errors)
-	return summarizeGraph(ctx, scoped)
+	logging.Ok("scan complete: %d entities worked, %d source runs, %d cache hits, %d discovered, %d source error(s)",
+		stats.Jobs, stats.Collects, stats.CacheHits, stats.Produced, stats.Errors)
+	if err := summarizeGraph(ctx, scoped); err != nil {
+		return err
+	}
+	runMatchPass(ctx, scoped, id)
+	return nil
 }
 
 // summarizeGraph prints the entity counts by type after a run.
@@ -118,11 +179,50 @@ func summarizeGraph(ctx context.Context, db interface {
 }
 
 // seedsFor classifies a raw target into one or more typed seeds. An address is an
-// IP, a prefix is a netblock, ASnnnn is an ASN. A name is seeded as both a host (to
-// resolve) and a domain (to enumerate subdomains from certificate transparency), so
-// one target drives both discovery paths without the operator choosing.
+// IP, a prefix is a netblock, ASnnnn is an ASN. A URL is reduced to its hostname so
+// pasting one works. A name is seeded as both a host (to resolve) and a domain (to
+// enumerate subdomains from certificate transparency), so one target drives both
+// discovery paths without the operator choosing. A malformed name yields nothing
+// rather than becoming a seed whose requests would be malformed too.
 func seedsFor(raw string) []graph.Seed {
 	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	if strings.Contains(s, "://") {
+		u, err := url.Parse(s)
+		if err != nil || u.Hostname() == "" {
+			return nil
+		}
+		host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+		if host == "" {
+			return nil
+		}
+		seeds := []graph.Seed{{Type: graph.TypeURL, Key: strings.TrimSpace(s)}}
+		var svc *graph.Seed
+		if port := u.Port(); port != "" && !defaultPort(u.Scheme, port) {
+			svc = &graph.Seed{Type: graph.TypeService, Key: net.JoinHostPort(host, port)}
+		}
+		if _, err := netip.ParseAddr(host); err == nil {
+			seeds = append(seeds, graph.Seed{Type: graph.TypeIP, Key: host})
+			if svc != nil {
+				seeds = append(seeds, *svc)
+			}
+			return seeds
+		}
+		if !validSeedHost(host) {
+			return nil
+		}
+		seeds = append(seeds,
+			graph.Seed{Type: graph.TypeHost, Key: host},
+			graph.Seed{Type: graph.TypeDomain, Key: host},
+		)
+		if svc != nil {
+			seeds = append(seeds, *svc)
+		}
+		return seeds
+	}
+	s = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s)), ".")
 	if s == "" {
 		return nil
 	}
@@ -133,9 +233,61 @@ func seedsFor(raw string) []graph.Seed {
 		return []graph.Seed{{Type: graph.TypeNetblock, Key: s}}
 	}
 	if up := strings.ToUpper(s); strings.HasPrefix(up, "AS") && allDigits(up[2:]) {
-		return []graph.Seed{{Type: graph.TypeASN, Key: s}}
+		return []graph.Seed{{Type: graph.TypeASN, Key: "AS" + up[2:]}}
+	}
+	if host, port, err := net.SplitHostPort(s); err == nil {
+		host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+		if !validPort(port) || host == "" {
+			return nil
+		}
+		svc := graph.Seed{Type: graph.TypeService, Key: net.JoinHostPort(host, port)}
+		if _, err := netip.ParseAddr(host); err == nil {
+			return []graph.Seed{{Type: graph.TypeIP, Key: host}, svc}
+		}
+		if !validSeedHost(host) {
+			return nil
+		}
+		return []graph.Seed{{Type: graph.TypeHost, Key: host}, {Type: graph.TypeDomain, Key: host}, svc}
+	}
+	if !validSeedHost(s) {
+		return nil
 	}
 	return []graph.Seed{{Type: graph.TypeHost, Key: s}, {Type: graph.TypeDomain, Key: s}}
+}
+
+// defaultPort reports whether port is the default port for scheme, so an explicit
+// default port seed does not add a redundant service target.
+func defaultPort(scheme, port string) bool {
+	return (strings.EqualFold(scheme, "http") && port == "80") || (strings.EqualFold(scheme, "https") && port == "443")
+}
+
+// validPort reports whether port is a decimal port number in range.
+func validPort(port string) bool {
+	if port == "" || len(port) > 5 {
+		return false
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535
+}
+
+// validSeedHost reports whether s is a plausible host or domain name: one or more
+// dot-separated labels of letters, digits and hyphens, with no empty label.
+func validSeedHost(s string) bool {
+	if len(s) > 253 {
+		return false
+	}
+	for label := range strings.SplitSeq(s, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func allDigits(s string) bool {
@@ -151,8 +303,9 @@ func allDigits(s string) bool {
 }
 
 // printScanPlan shows what a scan would do, for --dry-run. It opens no database and
-// contacts nothing.
-func printScanPlan(seeds []graph.Seed, mode string, depth, budget, fanout int) {
+// contacts nothing. Sources are filtered the same way the engine filters them, so
+// the plan lists what will actually run rather than everything registered.
+func printScanPlan(seeds []graph.Seed, mode string, depth, budget, fanout int, env sources.Env) {
 	fmt.Println("scan plan (dry run, nothing will be contacted):")
 	fmt.Printf("  mode: %s\n", mode)
 	fmt.Printf("  depth: %s   budget: %s   max-fanout: %s\n",
@@ -165,6 +318,12 @@ func printScanPlan(seeds []graph.Seed, mode string, depth, budget, fanout int) {
 	for _, src := range recon.DefaultRegistry().All() {
 		c := src.Capability()
 		if mode == "passive" && !c.Passive {
+			continue
+		}
+		if c.Heavy && mode != "full" {
+			continue
+		}
+		if !src.Available(env) {
 			continue
 		}
 		names = append(names, c.Name)

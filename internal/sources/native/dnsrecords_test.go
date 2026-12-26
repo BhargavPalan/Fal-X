@@ -126,6 +126,21 @@ func TestDNSRecordsMailPosture(t *testing.T) {
 	}
 }
 
+func TestDNSRecordsSkipsSpoofabilityForBareSubdomain(t *testing.T) {
+	r := &DNSRecords{Resolver: fakeRecords{txt: map[string][]string{
+		"admin.example.com": {"google-site-verification=abc"},
+	}}}
+	s := &recSink{}
+	if err := r.Collect(context.Background(), graph.Entity{Type: graph.TypeDomain, Key: "admin.example.com"}, s); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range s.facts {
+		if f.key == "finding" {
+			t.Errorf("a bare subdomain with no mail records must not be flagged spoofable: %+v", f)
+		}
+	}
+}
+
 func TestDNSRecordsSPFQualifierStripped(t *testing.T) {
 	s := &recSink{}
 	self := s.Entity(graph.TypeDomain, "x.test", "x.test")
