@@ -39,21 +39,29 @@ func (k *Katana) Available(sources.Env) bool { return available("katana") }
 // maxKatanaURLs bounds how many URLs one crawl contributes.
 const maxKatanaURLs = 3000
 
+const logoutCrawlExclude = `(?i)(^|/)(log-?out|sign-?out|log-?off|sign-?off)(\.|/|$)`
+
 // Collect crawls from the URL (JavaScript parsing on) and emits the URLs it finds.
 func (k *Katana) Collect(ctx context.Context, in graph.Entity, sink sources.Sink) error {
-	if !safeArg(in.Key) {
+	if !safeArg(in.Key) || sources.IsLogoutURL(in.Key) {
 		return nil
 	}
 	depth := k.Depth
 	if depth == "" {
 		depth = "2"
 	}
-	args := []string{"-silent", "-jc", "-d", depth, "-u", in.Key}
+	args := []string{"-silent", "-jc", "-d", depth, "-u", in.Key, "-cos", logoutCrawlExclude}
 	args = append(args, authArgs(ctx)...)
 	out, err := k.Runner.Run(ctx, "katana", args, nil)
 	if err != nil {
 		return err
 	}
+	emitCrawledURLs(out, sink)
+	return nil
+}
+
+// emitCrawledURLs parses Plain katana output lines into URL and endpoint entities.
+func emitCrawledURLs(out []byte, sink sources.Sink) {
 	added := 0
 	seen := map[string]struct{}{}
 	for line := range strings.SplitSeq(string(out), "\n") {
@@ -63,6 +71,9 @@ func (k *Katana) Collect(ctx context.Context, in graph.Entity, sink sources.Sink
 		}
 		u, perr := url.Parse(raw)
 		if perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			continue
+		}
+		if sources.IsStaticAssetURL(raw) {
 			continue
 		}
 		if _, dup := seen[raw]; dup {
@@ -77,5 +88,4 @@ func (k *Katana) Collect(ctx context.Context, in graph.Entity, sink sources.Sink
 			sink.Edge(ue, ep, graph.RelHasEndpoint, 0.8)
 		}
 	}
-	return nil
 }

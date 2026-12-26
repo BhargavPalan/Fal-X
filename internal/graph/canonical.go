@@ -90,7 +90,7 @@ var relationships = map[EdgeType][]typePair{
 	RelResolvesTo:   {{TypeHost, TypeIP}, {TypeDomain, TypeIP}},
 	RelInNetblock:   {{TypeIP, TypeNetblock}},
 	RelAnnouncedBy:  {{TypeNetblock, TypeASN}, {TypeIP, TypeASN}},
-	RelPresentsCert: {{TypeService, TypeCertificate}, {TypeHost, TypeCertificate}},
+	RelPresentsCert: {{TypeService, TypeCertificate}, {TypeHost, TypeCertificate}, {TypeIP, TypeCertificate}},
 	RelSanOf:        {{TypeCertificate, TypeHost}, {TypeCertificate, TypeDomain}},
 	RelMxFor:        {{TypeHost, TypeDomain}},
 	RelNsFor:        {{TypeHost, TypeDomain}},

@@ -53,6 +53,9 @@ type Env struct {
 	Vars map[string]string
 	// Auth carries session headers and cookies for an authenticated target scan.
 	Auth *Auth
+	// Throttle adapts request pacing to target pressure (429/503 or slow
+	// responses). Nil disables adaptive pacing.
+	Throttle *Throttle
 	// Scope, when set, also bounds redirects followed by target-facing HTTP
 	// clients so a probe cannot be bounced off the allowlisted estate.
 	Scope *scope.Policy

@@ -144,6 +144,50 @@ func TestHTTPProbeAcceptsHardenedSessionCookie(t *testing.T) {
 	}
 }
 
+func TestHTTPProbeFlagsMissingSecurityHeaders(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte("<html><head><title>Plain</title></head><body>hi</body></html>"))
+	}))
+	defer srv.Close()
+	p := &HTTPProbe{Client: srv.Client()}
+	s := &recSink{}
+	self := s.Entity(graph.TypeHost, "example.com", "example.com")
+	if ok := p.emit(context.Background(), srv.URL, "example.com", self, s); !ok {
+		t.Fatal("probe failed")
+	}
+	found := false
+	for _, f := range s.facts {
+		if f.key == "finding" && strings.HasPrefix(f.value, "low missing-security-headers ") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("expected missing-security-headers finding, facts=%+v", s.facts)
+	}
+
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		_, _ = w.Write([]byte("<html><head><title>Hardened</title></head></html>"))
+	}))
+	defer srv2.Close()
+	p2 := &HTTPProbe{Client: srv2.Client()}
+	s2 := &recSink{}
+	self2 := s2.Entity(graph.TypeHost, "example.com", "example.com")
+	if ok := p2.emit(context.Background(), srv2.URL, "example.com", self2, s2); !ok {
+		t.Fatal("probe failed")
+	}
+	for _, f := range s2.facts {
+		if f.key == "finding" && strings.HasPrefix(f.value, "low missing-security-headers") {
+			t.Errorf("hardened page should not be flagged: %+v", f)
+		}
+	}
+}
+
 func TestProbeClientAcceptsSelfSignedTLS(t *testing.T) {
 	// httptest.NewTLSServer uses a self-signed certificate on 127.0.0.1; the probe
 	// clients must still inspect it, just as they inspect a real host with a

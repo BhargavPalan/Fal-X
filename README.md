@@ -16,8 +16,9 @@ shown, what to do first.
 
 > Fal-X scans and probes live targets. Only run it against assets you are authorized
 > to test. Recursion is bounded by the depth/budget/fan-out brake, an optional
-> `--scope` allowlist, and `--rate-limit`; `--mode full` runs active vulnerability
-> checks and refuses to start without an explicit scope.
+> `--scope` allowlist, and `--rate-limit`. The default full mode runs active
+> vulnerability checks; when no `--scope` is given it uses the target itself as the
+> scope, so `fal-x scan <target>` works with just the target.
 
 ## How it works
 
@@ -98,6 +99,30 @@ run with your current credentials and mode, without contacting anything.
 `fal-x report --format md|json|sarif` renders the same snapshot for a reader,
 a script, or a code-scanning/SARIF consumer.
 
+## Output directory
+
+Every completed scan also snapshots the tenant's graph into the established run
+layout under the output root (`--output`, default `output`):
+
+```text
+output/<target>/<timestamp>/
+  run.json          target, scope, mode, stats and entity counts
+  stages.json       stage records and output counts
+  1-roots/roots.txt
+  2-subs/subdomains.txt
+  3-resolve/resolved.txt  ips.txt  dns.txt
+  4-ports/open.txt
+  5-http/http.txt
+  6-content/urls.txt  endpoints.txt
+  7-scan/findings.json
+  logs/
+```
+
+An empty file means the stage ran and found nothing; a missing file means it did
+not run. The database remains the live query store; the run directory is the
+portable snapshot per scan. Reports written with `prioritize --out` or `report
+--out` can be placed in the same run directory.
+
 A second scan of the same target shows what moved: `fal-x diff --since 24h` lists what
 is new, gone or changed, and `fal-x monitor <seed…> --interval 6h` re-scans on a
 schedule and alerts on each change. `fal-x verify` then re-checks the reported exposures
@@ -110,13 +135,15 @@ A mode selects which sources may run; the brake bounds how far recursion goes.
 - `--mode passive` — no packets to the target. Certificate transparency, RDAP,
   passive DNS, archives, breach data, and keyed internet-scan engines build a graph
   from third-party data alone.
-- `--mode active` (default) — passive, plus live DNS resolution, zone records,
+- `--mode active` - faster mode: passive, plus live DNS resolution, zone records,
   TLS/JARM grab, HTTP fingerprint, favicon, web-surface and exposure probing.
-- `--mode full` — active, plus the heavy sources: full port scan, service/version
-  detection, crawl, brute force, cloud enumeration, exposed admin/debug endpoints,
-  directory-listing detection, the native active web checks (reflected XSS,
-  error-based SQL injection, open redirect, path traversal, missing CSRF tokens)
-  and Nuclei when installed. It requires `--scope` or `--scope-file`.
+- `--mode full` (default) - active, plus the heavy sources: full port scan,
+  service/version detection, crawl, brute force, cloud enumeration, exposed
+  admin/debug endpoints, directory-listing detection, the native active web checks
+  (reflected XSS, error-based SQL injection, open redirect, path traversal, missing
+  CSRF tokens, safe POST form XSS/SQLi/command injection and SSRF callbacks) and
+  Nuclei when installed. When no `--scope` is supplied it automatically scopes to
+  the target's host, domain, IP or netblock.
 
 The brake bounds recursion: `--depth` caps how many hops from a seed an entity may
 be, `--budget` caps total work, and `--max-fanout` caps what one source may emit.
@@ -139,18 +166,70 @@ Pass session material with `--header 'Name: Value'` (repeatable) or `--cookie
 'name=value'`, or let Fal-X perform a standard form login with `--login-url
 https://host/login --login-user USER --login-pass PASS` (or `FALX_LOGIN_USER` /
 `FALX_LOGIN_PASS`). The login helper fetches the form, carries hidden CSRF fields
-into the POST and reuses the returned session cookies. Credentials are applied only
-to target-facing probes and shell-out tools (`httpx`, `katana`, `nuclei`), never to
-third-party intelligence APIs, and are never logged.
+and the submit control into the POST, collects session cookies for both the page
+path and the root (so context-scoped cookies such as `/WebGoat` work), and reuses
+them. If the URL is a JSON API login instead of an HTML form, it posts JSON
+automatically, retries common email/userName field aliases, and stores a token
+from the JSON response as `Authorization: Bearer ...`. If a configured session
+starts returning 401/403 mid-scan, the login helper runs again automatically in
+the background so later requests pick up fresh cookies or token without the scan
+stopping. Requests are adaptively paced: rate-limit/temporary-unavailable
+responses back off exponentially and sustained slow responses add a smaller
+delay, decaying after a clean streak. Logout URLs are never crawled or sent
+authenticated cookies, so an authenticated run cannot log itself out mid-scan.
+Credentials are applied only to target-facing probes and shell-out tools
+(`httpx`, `katana`, `nuclei`), never to third-party intelligence APIs, and are
+never logged.
 
 ### Active web checks and the local lab
 
 The native full-mode checks send a small, bounded set of harmless probe payloads
-and compare against a baseline; they never follow redirects or submit forms. Every
-finding is confirmed by content evidence (an unescaped reflection, a database error
-string, a redirect Location at a reserved `.example` host, a file signature, or a
-missing token on a POST form). Exposed admin/debug endpoints (pprof, actuator,
-Tomcat manager, server-info, metrics, admin login) are confirmed by
+and compare against a baseline; they never follow redirects. GET forms are
+materialised into parameterised URLs so inputs that never appear in a link still
+get checked, while credential, delete/update and other state-changing forms are
+skipped. Safe POST forms (with CSRF tokens and submit values preserved) are probed
+for reflected XSS, error-based SQLi, SSTI and OS command injection, and re-fetch
+the page after a harmless marker submission to confirm stored XSS. Detected login
+forms get a bounded three-attempt default-credential check (`admin/admin`,
+`admin/password`, `admin/admin123`) that stops on lockout, rate-limit or CAPTCHA
+signs. File-upload forms receive a harmless unique text file and report only when
+the uploaded content is confirmed retrievable. Login-like JSON
+endpoints are probed for NoSQL operator injection and common SQLi login payloads.
+Bounded time-based blind SQLi checks cover parameters that do not echo database
+errors (MySQL, PostgreSQL, MSSQL and Oracle payloads), and a stability-checked
+boolean-based blind SQLi pass compares true/false conditions against a benign
+control. Form logins are also tested for SQLi and NoSQL operator login bypasses
+in addition to the bounded default-credential list, while blind OS command
+injection and XXE are confirmed through the callback listener, `{{1337*7}}`-style
+arithmetic confirms SSTI, and a reflected marker response header confirms CRLF
+header injection. Host-header poisoning is checked through unique `Host` /
+`X-Forwarded-Host` values reflected into responses or redirects. When a session
+is configured, protected-looking pages are re-requested without credentials for
+authentication-bypass confirmation and numeric object paths and query parameters
+are mutated for IDOR checks. Upload forms receive a harmless text marker and,
+when accepted, harmless echo-only `.php`/`.phtml`/`.jsp` marker files to confirm
+server-side execution without deploying a command shell. JWTs found in responses
+or the session's `Authorization` header are
+checked offline for `alg:none`, weak HMAC secrets and missing/excessive expiry
+metadata; a captured session token is then actively tested by replaying an
+`alg:none` token, a role-elevated token with the original signature, and (when a
+weak secret matches) a token re-signed with `role: admin`, reporting only when
+the forged token receives the same authenticated response. URL-style inputs are
+also tested for SSRF by checking whether the target calls back to a process-local
+callback listener (override the callback host with `FALX_CALLBACK_HOST` when the
+target needs a routable address). Every finding carries evidence and, where
+known, a copy-paste `curl` reproduction stored alongside the finding so
+`7-scan/findings.json` includes both. OpenAPI paths and API-like paths found in
+JavaScript are materialised
+as concrete GET URLs (excluding state-changing paths); read-like OpenAPI
+POST/PUT/PATCH operations with JSON request schemas are probed field by field for
+reflected XSS, SQLi and SSRF. GraphQL introspection is inspected further for
+exposed mutations, sensitive zero-argument queries reachable without
+authentication, bounded deep-query acceptance and alias-batching acceptance.
+Context-path deployments (such as `/WebGoat`) are
+probed for admin, debug and Spring actuator endpoints. Exposed admin/debug endpoints
+(including the Werkzeug interactive console, pprof, actuator,
+Tomcat manager, server-info, metrics and admin login) are confirmed by
 software-specific body signatures. Exposed-file probing covers repository,
 source-backup, SQL dump, deployment-config, web.xml and server-status/nginx-status
 exposures, and directory-listing probing confirms browsable upload/backup folders
@@ -162,11 +241,31 @@ an intentionally vulnerable loopback lab:
 ```sh
 go test -count=1 -run TestVulnLabRecallPrecision -v ./internal/sources/native
 go run ./devtools/vulnlab          # serve it on 127.0.0.1:8089 for a manual scan
-fal-x scan 'http://127.0.0.1:8089/xss?q=x' --mode full --scope 127.0.0.1
+fal-x scan 'http://127.0.0.1:8089/xss?q=x'
 ```
 
 The benchmark checks every planted class on the vulnerable app and every safe
 control on the same app, plus a clean app for admin/debug false positives.
+`go run ./devtools/vulnlab -stress` serves the extended stress profile with API
+CORS misconfiguration, GraphQL introspection, OpenAPI exposure, source maps,
+TRACE, unsafe cookies, missing security headers, exposed config/SQL files, a
+client-rendered admin login and an unlinked dashboard form; a full scan against
+it is the end-to-end stress test for the native sources.
+
+When `katana` and a local Chrome/Chromium browser are installed, full mode also
+runs a headless hybrid crawl once per origin (`-hl -sc -nos`) to capture XHR/fetch
+requests and forms from JavaScript-heavy single-page apps. If no browser is found
+the source is skipped automatically.
+
+Static assets, images, fonts, media, archives, README/LICENSE/CHANGELOG files and
+source maps are skipped by active web checks, the HTML crawler, katana output and
+nuclei, while JavaScript files remain discoverable for JS endpoint analysis.
+Findings are reported once per root cause and host (with an occurrence count
+rather than one row per URL). A tool that exits non-zero with no output to mean
+"no matches" is treated as a normal empty result. Every run writes
+`7-scan/coverage.json` with per-source run counts, skipped-unavailable,
+mode-filtered, scope/depth/fanout-cut, budget-cut and failed counts, so a reader
+can see what actually ran and what the brake stopped.
 
 ### Nuclei and template metadata
 
@@ -184,7 +283,7 @@ queryable in the graph like any other entity.
 
 ```
 fal-x scan <seed…> [--mode passive|active|full] [--depth N] [--budget N] [--org S]
-              [--scope value]... [--scope-file file] [--rate-limit N] [--concurrency N]
+              [--output dir] [--scope value]... [--scope-file file] [--rate-limit N] [--concurrency N]
               [--tool-timeout 2m] [--nuclei-severity sev] [--nuclei-tags tags]
               [--nuclei-templates path]... [--header 'Name: Value']...
               [--cookie 'k=v'] [--login-url url ...]
@@ -221,17 +320,27 @@ type they consume.
   SRV, mail posture), AXFR zone transfer and NSEC walking, reverse DNS,
   permutations and wordlist brute force, TLS certificate mining and native JARM,
   favicon mmh3, HTTP fingerprint with response/JS mining, native same-host HTML
-  crawling for links, forms and parameters, GraphQL/OpenAPI discovery,
-  CORS and 403-bypass checks, exposed-file probing, exposed admin/debug endpoint
-  probing (including client-rendered admin/login panels confirmed by title),
-  directory-listing detection, TRACE/cross-site-tracing detection, built-in
-  content discovery for hidden app/API paths, service-port HTTP/HTTPS probing
-  for non-standard ports, bounded active web checks (XSS, error-based SQLi, open
-  redirect, path traversal, CSRF token forms), cloud-bucket enumeration,
-  virtual-host discovery
-  (apps served off DNS), JavaScript endpoint and exposed-source-map analysis,
-  ASN/netblock lookup, subdomain-takeover confirmation, HIBP breaches, and
-  Microsoft 365 tenant enumeration.
+  crawling for links, forms and parameters, GraphQL/OpenAPI discovery and
+  schema-aware JSON probing, host- and URL-level CORS checks and 403-bypass checks,
+  missing security-header findings, expanded exposed-file probing (`.env`
+  variants, source/config backups, SQL dumps, archives, actuator files),
+  exposed admin/debug endpoint probing (including client-rendered admin/login
+  panels confirmed by title), directory-listing detection, TRACE/cross-site-
+  tracing detection, expanded built-in content discovery for hidden app/API/
+  health/debug paths plus an automatic backup-variant sweep (`.bak`, `.old`,
+  `.save`, `~`, `.zip`) of each discovered extensionless path, automatic hidden
+  query parameter discovery on discovered pages by response diffing (discovered
+  parameter URLs are then fed through every active web check),
+  service-port HTTP/HTTPS probing for non-standard ports, bounded active web
+  checks (XSS, error-based/time-based/boolean SQLi, NoSQL injection, JWT
+  weaknesses and acceptance of forged tokens, POST XSS/SQLi/command injection,
+  SSRF callbacks, auth bypass, path/query IDOR, open redirect, path traversal,
+  CSRF token forms, SSTI, XXE, CRLF, host-header injection, upload execution
+  confirmation, form and JSON login SQLi/NoSQL/default-credential bypasses),
+  cloud-bucket enumeration, virtual-host discovery (apps served off DNS),
+  JavaScript endpoint, secret and exposed-source-map analysis, ASN/netblock
+  lookup, subdomain-takeover confirmation, HIBP breaches, and Microsoft 365
+  tenant enumeration.
 - **Shell-out tools (used when installed, skipped otherwise):** subfinder, gau,
   dnsx, httpx, naabu, masscan, nmap, fingerprintx, katana, nuclei, trufflehog.
 - **Premium engines (used when a key is present):** Shodan, Censys, SecurityTrails,

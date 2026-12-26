@@ -47,6 +47,9 @@ func (w *WebCrawl) Available(sources.Env) bool { return true }
 
 // Collect fetches the URL and emits same-host links and discovered query parameters.
 func (w *WebCrawl) Collect(ctx context.Context, in graph.Entity, sink sources.Sink) error {
+	if sources.IsStaticAssetURL(in.Key) {
+		return nil
+	}
 	u, ok := parseWebURL(in.Key)
 	if !ok {
 		return nil
@@ -82,7 +85,25 @@ func (w *WebCrawl) Collect(ctx context.Context, in graph.Entity, sink sources.Si
 	seenParam := map[string]bool{}
 	added := 0
 	for _, ref := range extractPageRefs(body, base) {
-		if seenURL[ref] || added >= maxCrawlLinks {
+		if seenURL[ref] || added >= maxCrawlLinks || sources.IsLogoutURL(ref) {
+			continue
+		}
+		seenURL[ref] = true
+		uRef := sink.Entity(graph.TypeURL, ref, ref)
+		added++
+		for _, name := range queryParamNames(ref) {
+			if seenParam[name] {
+				continue
+			}
+			seenParam[name] = true
+			pe := sink.Entity(graph.TypeParameter, name+"@query", name)
+			sink.Edge(uRef, pe, graph.RelHasParam, 0.8)
+		}
+	}
+	// GET forms name parameters that never appear in a link, so materialise one URL
+	// per form with all its fields. The active checks can then test those inputs.
+	for _, ref := range formQueryURLs(body, base) {
+		if seenURL[ref] || added >= maxCrawlLinks || sources.IsLogoutURL(ref) {
 			continue
 		}
 		seenURL[ref] = true

@@ -35,6 +35,10 @@ func TestJSAnalysisExtractsEndpointsAndExposedSourceMap(t *testing.T) {
 	if !s.hasEntity(graph.TypeEndpoint, "/api/v1/users") || !s.hasEntity(graph.TypeEndpoint, "/internal/config") {
 		t.Errorf("expected the JS endpoints to be extracted, got %+v", s.entities)
 	}
+	if !s.hasEntity(graph.TypeURL, "https://cdn.example.com/api/v1/users") ||
+		!s.hasEntity(graph.TypeURL, "https://cdn.example.com/internal/config") {
+		t.Errorf("expected API endpoints to be materialised as URLs, got %+v", s.entities)
+	}
 	if !s.hasFact("finding", "medium exposed-sourcemap") || !s.hasFact("exposure", "exposed_sourcemap") {
 		t.Errorf("expected an exposed-sourcemap finding, got %+v", s.facts)
 	}
@@ -66,6 +70,24 @@ func TestJSAnalysisDoesNotFollowOffHostSourceMap(t *testing.T) {
 	}
 	if s.hasFact("finding", "medium exposed-sourcemap") || s.hasEntity(graph.TypeDocument, "http://169.254.169.254/latest/meta-data/app.js.map") {
 		t.Errorf("an off-host source map must not be followed, got %+v / %+v", s.entities, s.facts)
+	}
+}
+
+func TestJSAnalysisFindsSecretsInBundle(t *testing.T) {
+	const js = `const cfg = { key: "AKIAIOSFODNN7EXAMPLE", api: "/api/v2/orders" };`
+	doer := doerFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() == "https://cdn.example.com/app.js" {
+			return stubResp(200, js), nil
+		}
+		return stubResp(404, ""), nil
+	})
+	j := &JSAnalysis{Client: doer}
+	s := &recSink{}
+	if err := j.Collect(context.Background(), graph.Entity{Type: graph.TypeURL, Key: "https://cdn.example.com/app.js"}, s); err != nil {
+		t.Fatal(err)
+	}
+	if !s.hasFact("finding", "high leaked-secret aws-access-key") {
+		t.Errorf("expected JS bundle secret finding, facts=%+v", s.facts)
 	}
 }
 

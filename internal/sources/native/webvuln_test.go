@@ -294,6 +294,155 @@ func TestWebAdminDetectsClientRenderedLoginByTitle(t *testing.T) {
 	}
 }
 
+func TestWebVulnProbesSafePostFormsAndSkipsSensitiveOnes(t *testing.T) {
+	sensitiveHits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		switch r.URL.Path {
+		case "/":
+			_, _ = w.Write([]byte(`<html><body>
+				<form method="post" action="/exec">
+					<input type="hidden" name="csrf_token" value="tok">
+					<input name="ip"><button type="submit" name="run" value="go">Run</button>
+				</form>
+				<form method="post" action="/account/password">
+					<input type="password" name="password_new"><input type="submit" name="Change" value="Change">
+				</form>
+				<form method="post" action="/items/delete"><input name="id"><input type="submit" value="Delete"></form>
+			</body></html>`))
+		case "/exec":
+			_ = r.ParseForm()
+			if r.FormValue("csrf_token") != "tok" || r.FormValue("run") != "go" {
+				http.Error(w, "missing companion fields", http.StatusBadRequest)
+				return
+			}
+			v := r.FormValue("ip")
+			switch {
+			case strings.Contains(v, xssMarker):
+				_, _ = w.Write([]byte("<html><body>" + v + "</body></html>"))
+			case strings.Contains(v, "'"):
+				http.Error(w, "Fatal error: Uncaught mysqli_sql_exception: You have an error in your SQL syntax", http.StatusInternalServerError)
+			case strings.Contains(v, "echo falx"):
+				_, _ = w.Write([]byte("falx \ncmd\n"))
+			default:
+				_, _ = w.Write([]byte("<html><body>ok</body></html>"))
+			}
+		case "/account/password", "/items/delete":
+			sensitiveHits++
+			_, _ = w.Write([]byte("changed"))
+		case "/fetch":
+			if target := r.URL.Query().Get("webhook"); target != "" {
+				resp, err := http.Get(target) //nolint:gosec // test fixture deliberately fetches the callback URL
+				if err == nil {
+					_ = resp.Body.Close()
+				}
+			}
+			_, _ = w.Write([]byte("ok"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	wv := NewWebVuln()
+	wv.Client = noRedirectClient(srv)
+	s := &recSink{}
+	if err := wv.Collect(context.Background(), graph.Entity{Type: graph.TypeURL, Key: srv.URL + "/"}, s); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"high reflected-xss ip",
+		"high sql-injection ip",
+		"high os-command-injection ip",
+	} {
+		if !s.hasFact("finding", want) {
+			t.Errorf("expected POST finding %q, facts=%+v", want, s.facts)
+		}
+	}
+	if sensitiveHits != 0 {
+		t.Errorf("sensitive forms must not be submitted, got %d requests", sensitiveHits)
+	}
+
+	s = &recSink{}
+	if err := wv.Collect(context.Background(), graph.Entity{Type: graph.TypeURL, Key: srv.URL + "/fetch?webhook="}, s); err != nil {
+		t.Fatal(err)
+	}
+	if !s.hasFact("finding", "high ssrf webhook") {
+		t.Errorf("expected SSRF callback finding, facts=%+v", s.facts)
+	}
+}
+
+func TestWebAdminFindsContextPathActuator(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/WebGoat/actuator" {
+			_, _ = w.Write([]byte(`{"_links":{"self":{"href":"/WebGoat/actuator"}}}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	wa := NewWebAdmin()
+	wa.Client = noRedirectClient(srv)
+	s := &recSink{}
+	ent := graph.Entity{Type: graph.TypeURL, Key: srv.URL + "/WebGoat/start.mvc"}
+	if err := wa.Collect(context.Background(), ent, s); err != nil {
+		t.Fatal(err)
+	}
+	if !s.hasFact("finding", "medium exposed-spring-actuator /actuator") {
+		t.Errorf("expected context-path actuator finding, facts=%+v", s.facts)
+	}
+	if !s.hasEntity(graph.TypeURL, srv.URL+"/WebGoat/actuator") {
+		t.Errorf("expected actuator URL entity, entities=%+v", s.entities)
+	}
+}
+
+func TestWebVulnHandlesErrorBaselineAndSubmitCompanion(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch r.URL.Path {
+		case "/redirect":
+			if q.Get("redirect") == "" {
+				http.Error(w, "missing redirect", http.StatusInternalServerError)
+				return
+			}
+			http.Redirect(w, r, q.Get("redirect"), http.StatusFound)
+		case "/sqli":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			if !q.Has("Submit") {
+				_, _ = w.Write([]byte("<html><body>search</body></html>"))
+				return
+			}
+			if strings.Contains(q.Get("id"), "'") {
+				http.Error(w, "Fatal error: Uncaught mysqli_sql_exception: You have an error in your SQL syntax", http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write([]byte("<html><body>search</body></html>"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	wv := NewWebVuln()
+	wv.Client = noRedirectClient(srv)
+
+	s := &recSink{}
+	if err := wv.Collect(context.Background(), graph.Entity{Type: graph.TypeURL, Key: srv.URL + "/redirect?redirect="}, s); err != nil {
+		t.Fatal(err)
+	}
+	if !s.hasFact("finding", "medium open-redirect redirect") {
+		t.Errorf("expected open redirect despite 500 baseline, facts=%+v", s.facts)
+	}
+
+	s = &recSink{}
+	if err := wv.Collect(context.Background(), graph.Entity{Type: graph.TypeURL, Key: srv.URL + "/sqli?id=&Submit="}, s); err != nil {
+		t.Fatal(err)
+	}
+	if !s.hasFact("finding", "high sql-injection id") {
+		t.Errorf("expected SQLi with submit companion, facts=%+v", s.facts)
+	}
+}
+
 func TestWebVulnParsesJSON(t *testing.T) {
 	// Guard against accidental drift in the benchmark's finding shape: the value
 	// must remain "<severity> <template> [detail]" so prioritisation parses it.

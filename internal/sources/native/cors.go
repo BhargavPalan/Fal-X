@@ -27,11 +27,11 @@ func NewCORS() *CORS {
 	return &CORS{Client: newProbeClient(10 * time.Second)}
 }
 
-// Capability marks it active, consuming a host and producing findings.
+// Capability marks it active, consuming a host, service or URL and producing findings.
 func (c *CORS) Capability() sources.Capability {
 	return sources.Capability{
 		Name:     "native/cors",
-		Consumes: []graph.EntityType{graph.TypeHost, graph.TypeIP, graph.TypeService},
+		Consumes: []graph.EntityType{graph.TypeHost, graph.TypeIP, graph.TypeService, graph.TypeURL},
 		Produces: []graph.EntityType{graph.TypeFinding},
 		Passive:  false,
 		Cost:     1,
@@ -41,12 +41,22 @@ func (c *CORS) Capability() sources.Capability {
 // Available is always true; it uses the standard library.
 func (c *CORS) Available(sources.Env) bool { return true }
 
-// Collect sends a crafted Origin to the host and judges the ACAO/ACAC response.
+// Collect sends a crafted Origin to the host and judges the ACAO/ACAC response. A
+// URL entity is checked directly, so an API endpoint with its own CORS policy is
+// found even when the site root is locked down.
 func (c *CORS) Collect(ctx context.Context, in graph.Entity, sink sources.Sink) error {
 	host := in.Key
 	typ := in.Type
 	if typ == "" {
 		typ = graph.TypeHost
+	}
+	if typ == graph.TypeURL {
+		if sev, cls := c.check(ctx, in.Key); cls != "" {
+			self := sink.Entity(graph.TypeURL, in.Key, in.Key)
+			sink.Fact(self, "finding", sev, 0.8)
+			sink.Fact(self, "exposure", cls, 0.8)
+		}
+		return nil
 	}
 	for _, scheme := range []string{"https://", "http://"} {
 		if sev, cls := c.check(ctx, scheme+host); cls != "" {

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -75,7 +76,7 @@ func (o *authFlags) build(ctx context.Context, env sources.Env) (*sources.Auth, 
 	if user == "" || pass == "" {
 		return nil, logging.Usagef("--login-url needs a username and password (flags or FALX_LOGIN_USER/FALX_LOGIN_PASS)")
 	}
-	cookies, err := loginForm(ctx, o.loginURL, user, pass, o.userField, o.passField, auth)
+	cookies, token, err := loginForm(ctx, o.loginURL, user, pass, o.userField, o.passField, auth)
 	if err != nil {
 		return nil, logging.Runtimef("%v", err)
 	}
@@ -86,27 +87,61 @@ func (o *authFlags) build(ctx context.Context, env sources.Env) (*sources.Auth, 
 			auth.Headers["Cookie"] = cookies
 		}
 	}
+	if token != "" && auth.Headers["Authorization"] == "" {
+		auth.Headers["Authorization"] = "Bearer " + token
+	}
+	// Remember how to log in again so a session that expires mid-scan can be
+	// renewed automatically instead of blinding the rest of the run.
+	baseHeaders := map[string]string{}
+	for k, v := range headers {
+		baseHeaders[k] = v
+	}
+	loginURL, user, pass := o.loginURL, user, pass
+	userField, passField := o.userField, o.passField
+	auth.SetRefresh(func() (map[string]string, error) {
+		base := &sources.Auth{Headers: baseHeaders}
+		cookies, token, err := loginForm(context.Background(), loginURL, user, pass, userField, passField, base)
+		if err != nil {
+			return nil, err
+		}
+		next := map[string]string{}
+		for k, v := range baseHeaders {
+			next[k] = v
+		}
+		if cookies != "" {
+			if existing := next["Cookie"]; existing != "" {
+				next["Cookie"] = existing + "; " + cookies
+			} else {
+				next["Cookie"] = cookies
+			}
+		}
+		if token != "" && next["Authorization"] == "" {
+			next["Authorization"] = "Bearer " + token
+		}
+		return next, nil
+	})
 	return auth, nil
 }
 
 var (
 	formTagRe = regexp.MustCompile(`(?is)<form\b[^>]*>`)
 	inputRe   = regexp.MustCompile(`(?is)<input\b[^>]*>`)
+	buttonRe  = regexp.MustCompile(`(?is)<button\b[^>]*>`)
 	hiddenRe  = regexp.MustCompile(`(?i)type\s*=\s*["']?hidden["']?`)
 )
 
-// loginForm performs a GET to fetch the login form (including hidden CSRF fields),
-// then a form POST to the form's action with the username and password, returning
-// the session cookies collected by the cookie jar. Only standard form login is
-// supported.
-func loginForm(ctx context.Context, loginURL, user, pass, userField, passField string, base *sources.Auth) (string, error) {
+// loginForm authenticates against a standard HTML form or a JSON login endpoint.
+// It first tries the page as an HTML form; when the URL has no form (for example
+// an API login endpoint that answers GET with 405 or JSON), it posts JSON and
+// captures session cookies and any token in the JSON response.
+func loginForm(ctx context.Context, loginURL, user, pass, userField, passField string, base *sources.Auth) (string, string, error) {
 	u, err := url.Parse(loginURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return "", fmt.Errorf("login: invalid --login-url")
+		return "", "", fmt.Errorf("login: invalid --login-url")
 	}
 	jar, err := cookiejar.New(nil)
 	if err != nil {
-		return "", fmt.Errorf("login: cookie jar: %w", err)
+		return "", "", fmt.Errorf("login: cookie jar: %w", err)
 	}
 	client := &http.Client{
 		Timeout: 20 * time.Second,
@@ -128,21 +163,28 @@ func loginForm(ctx context.Context, loginURL, user, pass, userField, passField s
 	}
 	getReq, err := http.NewRequestWithContext(ctx, http.MethodGet, loginURL, nil)
 	if err != nil {
-		return "", fmt.Errorf("login: build request: %w", err)
+		return "", "", fmt.Errorf("login: build request: %w", err)
 	}
 	applyHeaders(getReq)
 	resp, err := client.Do(getReq)
 	if err != nil {
-		return "", fmt.Errorf("login: fetch %s failed: %v", u.Host, err)
+		return "", "", fmt.Errorf("login: fetch %s failed: %v", u.Host, err)
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	_ = resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return "", fmt.Errorf("login: form page returned HTTP %d", resp.StatusCode)
-	}
 	pageURL := u
 	if resp.Request != nil && resp.Request.URL != nil {
 		pageURL = resp.Request.URL
+	}
+	if resp.StatusCode >= 400 || !formTagRe.Match(body) {
+		cookies, token, jerr := loginJSON(ctx, client, applyHeaders, u, user, pass, userField, passField)
+		if jerr == nil {
+			return cookies, token, nil
+		}
+		if resp.StatusCode >= 400 {
+			return "", "", fmt.Errorf("login: form page returned HTTP %d", resp.StatusCode)
+		}
+		return "", "", jerr
 	}
 	postURL := pageURL
 	if ft := formTagRe.FindString(string(body)); ft != "" {
@@ -155,35 +197,53 @@ func loginForm(ctx context.Context, loginURL, user, pass, userField, passField s
 	form := url.Values{}
 	form.Set(userField, user)
 	form.Set(passField, pass)
+	// Include hidden fields (CSRF tokens, form state) and the submit control. Many
+	// frameworks only process the login when the submit button's name is present.
 	for _, tag := range inputRe.FindAllString(string(body), -1) {
-		if !hiddenRe.MatchString(tag) {
+		name := attrValue(tag, "name")
+		if name == "" {
+			continue
+		}
+		if hiddenRe.MatchString(tag) {
+			if _, exists := form[name]; !exists {
+				form.Set(name, attrValue(tag, "value"))
+			}
+			continue
+		}
+		typ := strings.ToLower(attrValue(tag, "type"))
+		if typ == "submit" || typ == "image" {
+			if _, exists := form[name]; !exists {
+				form.Set(name, attrValue(tag, "value"))
+			}
+		}
+	}
+	for _, tag := range buttonRe.FindAllString(string(body), -1) {
+		if typ := strings.ToLower(attrValue(tag, "type")); typ != "" && typ != "submit" {
 			continue
 		}
 		name := attrValue(tag, "name")
 		if name == "" {
 			continue
 		}
-		val := attrValue(tag, "value")
 		if _, exists := form[name]; !exists {
-			form.Set(name, val)
+			form.Set(name, attrValue(tag, "value"))
 		}
 	}
 	post, err := http.NewRequestWithContext(ctx, http.MethodPost, postURL.String(), strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", fmt.Errorf("login: build form request: %w", err)
+		return "", "", fmt.Errorf("login: build form request: %w", err)
 	}
 	post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	applyHeaders(post)
 	presp, err := client.Do(post)
 	if err != nil {
-		return "", fmt.Errorf("login: submit to %s failed", u.Host)
+		return "", "", fmt.Errorf("login: submit to %s failed", u.Host)
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(presp.Body, 1<<20))
+	respBody, _ := io.ReadAll(io.LimitReader(presp.Body, 1<<20))
 	_ = presp.Body.Close()
 	if presp.StatusCode >= 400 {
-		return "", fmt.Errorf("login: server answered HTTP %d", presp.StatusCode)
+		return "", "", fmt.Errorf("login: server answered HTTP %d", presp.StatusCode)
 	}
-	// Collect cookies for the login host and any redirected target host.
 	targets := []*url.URL{pageURL}
 	if postURL != nil {
 		targets = append(targets, postURL)
@@ -191,19 +251,118 @@ func loginForm(ctx context.Context, loginURL, user, pass, userField, passField s
 	if presp.Request != nil && presp.Request.URL != nil {
 		targets = append(targets, presp.Request.URL)
 	}
+	return collectJarCookies(jar, targets), extractBearerToken(respBody), nil
+}
+
+// loginJSON posts JSON credentials to an API login endpoint. It retries common
+// username field aliases when the configured/default field is rejected, so
+// email-based APIs work without extra flags.
+func loginJSON(ctx context.Context, client *http.Client, applyHeaders func(*http.Request), u *url.URL, user, pass, userField, passField string) (string, string, error) {
+	pairs := [][2]string{{userField, passField}}
+	if userField == "username" {
+		pairs = append(pairs, [2]string{"email", passField}, [2]string{"userName", passField})
+	}
+	var lastErr error
+	for _, pair := range pairs {
+		payload, _ := json.Marshal(map[string]string{pair[0]: user, pair[1]: pass})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), strings.NewReader(string(payload)))
+		if err != nil {
+			return "", "", fmt.Errorf("login: build JSON request: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		applyHeaders(req)
+		resp, err := client.Do(req)
+		if err != nil {
+			return "", "", fmt.Errorf("login: JSON submit to %s failed", u.Host)
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			lastErr = fmt.Errorf("login: server answered HTTP %d", resp.StatusCode)
+			continue
+		}
+		targets := []*url.URL{u}
+		if resp.Request != nil && resp.Request.URL != nil {
+			targets = append(targets, resp.Request.URL)
+		}
+		return collectJarCookies(client.Jar, targets), extractBearerToken(body), nil
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("login: JSON endpoint rejected credentials")
+	}
+	return "", "", lastErr
+}
+
+func collectJarCookies(jar http.CookieJar, targets []*url.URL) string {
 	var parts []string
 	seen := map[string]bool{}
 	for _, t := range targets {
-		target := *t
-		target.Path = "/"
-		for _, c := range jar.Cookies(&target) {
-			if !seen[c.Name] {
-				seen[c.Name] = true
-				parts = append(parts, c.Name+"="+c.Value)
+		// Query both the page's real path and the root: a framework scoping its
+		// session cookie to a context path (for example /WebGoat) is only returned
+		// for a request path under that prefix.
+		for _, p := range []string{t.Path, "/"} {
+			target := *t
+			if p == "" {
+				p = "/"
+			}
+			target.Path = p
+			for _, c := range jar.Cookies(&target) {
+				if !seen[c.Name] {
+					seen[c.Name] = true
+					parts = append(parts, c.Name+"="+c.Value)
+				}
 			}
 		}
 	}
-	return strings.Join(parts, "; "), nil
+	return strings.Join(parts, "; ")
+}
+
+var tokenJSONKeys = map[string]bool{
+	"token": true, "access_token": true, "accesstoken": true, "access-token": true,
+	"jwt": true, "auth_token": true, "authtoken": true, "id_token": true,
+	"session_token": true, "sessiontoken": true,
+}
+
+// extractBearerToken finds a token string in a JSON login response, including
+// nested envelopes such as {"authentication":{"token":"..."}}.
+func extractBearerToken(body []byte) string {
+	if len(body) == 0 || !json.Valid(body) {
+		return ""
+	}
+	var v any
+	if json.Unmarshal(body, &v) != nil {
+		return ""
+	}
+	var walk func(any, int) string
+	walk = func(cur any, depth int) string {
+		if depth > 5 {
+			return ""
+		}
+		switch val := cur.(type) {
+		case map[string]any:
+			for k, child := range val {
+				if tokenJSONKeys[strings.ToLower(k)] {
+					if s, ok := child.(string); ok && len(strings.TrimSpace(s)) >= 8 {
+						return strings.TrimSpace(s)
+					}
+				}
+			}
+			for _, child := range val {
+				if s := walk(child, depth+1); s != "" {
+					return s
+				}
+			}
+		case []any:
+			for _, child := range val {
+				if s := walk(child, depth+1); s != "" {
+					return s
+				}
+			}
+		}
+		return ""
+	}
+	return walk(v, 0)
 }
 
 // attrValue extracts an HTML attribute value from one tag, quoted or unquoted.

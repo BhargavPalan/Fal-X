@@ -118,6 +118,10 @@ func (p *HTTPProbe) emit(ctx context.Context, rawURL, host string, self graph.Re
 	for _, h := range r.secHeaders {
 		sink.Fact(u, "sec_header", h, 1.0)
 	}
+	if missing := missingSecurityHeaders(r); len(missing) > 0 {
+		sink.Fact(u, "finding", "low missing-security-headers "+strings.Join(missing, ","), 0.7)
+		sink.Fact(u, "exposure", "security_headers", 0.7)
+	}
 	// Mine the body (and the CSP allow-list) for same-estate hostnames, emails and
 	// exposed secrets — no extra request, since the body is already in hand.
 	scan := r.body
@@ -239,6 +243,29 @@ func isTLSOnlyResponse(status int, body []byte) bool {
 		}
 	}
 	return false
+}
+
+// missingSecurityHeaders lists the hardening headers absent from an HTML response.
+// API and non-HTML responses are exempt because these headers protect rendered pages.
+func missingSecurityHeaders(r probeResult) []string {
+	if !strings.Contains(strings.ToLower(r.contentType), "html") && !titleRe.Match(r.body) {
+		return nil
+	}
+	present := map[string]bool{}
+	for _, h := range r.secHeaders {
+		present[h] = true
+	}
+	required := []string{"Content-Security-Policy", "X-Frame-Options", "X-Content-Type-Options", "Referrer-Policy"}
+	if strings.HasPrefix(strings.ToLower(r.finalURL), "https://") {
+		required = append(required, "Strict-Transport-Security")
+	}
+	var missing []string
+	for _, h := range required {
+		if !present[h] {
+			missing = append(missing, strings.ToLower(h))
+		}
+	}
+	return missing
 }
 
 // cookieTech maps a well-known session-cookie name to the platform that sets it, so a

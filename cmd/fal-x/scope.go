@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/url"
 	"os"
 	"strings"
 
@@ -35,6 +36,38 @@ func buildScope(values []string, file string) (*scope.Policy, error) {
 		return nil, logging.Usagef("%v", err)
 	}
 	return p, nil
+}
+
+// deriveTargetScope builds a policy from the target seeds themselves, so a full
+// scan works from just a target with no separate --scope flag. URL seeds
+// contribute their hostname, host/domain seeds their name, and IP/netblock seeds
+// their address; an ASN seed cannot be expressed and is ignored.
+func deriveTargetScope(seeds []graph.Seed) (*scope.Policy, error) {
+	var entries []string
+	seen := map[string]bool{}
+	add := func(entry string) {
+		entry = strings.TrimSpace(entry)
+		if entry != "" && !seen[entry] {
+			seen[entry] = true
+			entries = append(entries, entry)
+		}
+	}
+	for _, s := range seeds {
+		switch s.Type {
+		case graph.TypeURL:
+			if u, err := url.Parse(s.Key); err == nil {
+				add(u.Hostname())
+			}
+		case graph.TypeHost, graph.TypeDomain:
+			add(s.Key)
+		case graph.TypeIP, graph.TypeNetblock:
+			add(s.Key)
+		}
+	}
+	if len(entries) == 0 {
+		return nil, logging.Usagef("full mode needs at least one host, domain, URL or IP target")
+	}
+	return scope.Parse(entries)
 }
 
 // scopeSeeds keeps the seeds inside policy. A policy entry for a domain permits

@@ -45,6 +45,31 @@ func TestDirBustFindsDistinctPathsAndSkipsNotFound(t *testing.T) {
 	}
 }
 
+func TestDirBustFindsBackupVariantsOfDiscoveredPath(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			_, _ = w.Write([]byte("home"))
+		case "/config":
+			_, _ = w.Write([]byte("normal config page"))
+		case "/config.bak":
+			_, _ = w.Write([]byte("backup config with DB_PASSWORD=secret"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	d := NewDirBust()
+	d.Client = srv.Client()
+	s := &recSink{}
+	if err := d.Collect(context.Background(), graph.Entity{Type: graph.TypeHost, Key: strings.TrimPrefix(srv.URL, "http://")}, s); err != nil {
+		t.Fatal(err)
+	}
+	if !s.hasFact("finding", "medium exposed-backup-file /config.bak") {
+		t.Errorf("expected backup variant finding, facts=%+v", s.facts)
+	}
+}
+
 func TestDirBustSoftFourOhFourIsSilent(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("<html>single page app catch-all</html>"))

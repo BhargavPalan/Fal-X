@@ -45,9 +45,13 @@ func RenderMarkdown(ranked []Ranked, total int, generated time.Time) []byte {
 
 	w("## Ranking\n\n| # | Score | Decision | Asset | Severity | Finding |\n|---|---|---|---|---|---|\n")
 	for i, r := range ranked {
+		tmpl := r.Finding.Template
+		if r.Occurrences > 1 {
+			tmpl += " (x" + fmt.Sprintf("%d", r.Occurrences) + ")"
+		}
 		w("| %d | %d | %s | %s | %s | %s |\n", i+1, r.Result.Score, r.Result.Decision,
 			util.MarkdownText(r.Asset), util.MarkdownText(r.Finding.Severity),
-			util.MarkdownText(r.Finding.Template))
+			util.MarkdownText(tmpl))
 	}
 
 	w("\n## How each score was reached\n\n")
@@ -55,6 +59,9 @@ func RenderMarkdown(ranked []Ranked, total int, generated time.Time) []byte {
 		w("### %d. %s on %s (%d, %s)\n\n", i+1,
 			util.MarkdownText(r.Finding.Template), util.MarkdownText(r.Asset),
 			r.Result.Score, r.Result.Decision)
+		if r.Occurrences > 1 {
+			w("- seen on %d URL(s) for this host; reported once as one root cause\n", r.Occurrences)
+		}
 		for _, why := range r.Result.Why {
 			w("- %+d %s: %s\n", why.Points, util.MarkdownText(why.Signal), util.MarkdownText(why.Detail))
 		}

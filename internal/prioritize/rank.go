@@ -3,6 +3,7 @@ package prioritize
 import (
 	"context"
 	"database/sql"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -21,6 +22,9 @@ type Ranked struct {
 	// Source is "scanner" for a finding a tool reported and "match" for a CVE
 	// inferred from the software the asset runs.
 	Source string
+	// Occurrences counts how many URLs on the same host reported this identical
+	// root cause; the ranked row represents all of them.
+	Occurrences int
 }
 
 // Rank scores every scanner finding the tenant has, most urgent first. Ties break
@@ -114,6 +118,7 @@ func rank(ctx context.Context, tx *sql.Tx, withMatches bool) ([]Ranked, error) {
 		}
 	}
 
+	out = dedupRootCause(out)
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
 		if a.Result.Score != b.Result.Score {
@@ -125,6 +130,49 @@ func rank(ctx context.Context, tx *sql.Tx, withMatches bool) ([]Ranked, error) {
 		return a.Finding.Template < b.Finding.Template
 	})
 	return out, nil
+}
+
+// dedupRootCause collapses scanner findings that share the same host, template,
+// CVE and source into one ranked row with an occurrence count, so a weakness
+// reproduced on many URLs is reported as one root cause rather than URL noise.
+func dedupRootCause(in []Ranked) []Ranked {
+	type key struct{ host, template, cve, source string }
+	index := map[key]int{}
+	out := make([]Ranked, 0, len(in))
+	for _, r := range in {
+		if r.Source != "scanner" && r.Source != "" {
+			out = append(out, r)
+			continue
+		}
+		k := key{hostKey(r.Asset), r.Finding.Template, r.Finding.CVE, r.Source}
+		if i, ok := index[k]; ok {
+			out[i].Occurrences++
+			// Keep the representative on the asset with the higher criticality or
+			// score so the row reflects the worst instance.
+			if r.Result.Score > out[i].Result.Score {
+				occ := out[i].Occurrences
+				out[i] = r
+				out[i].Occurrences = occ
+			}
+			continue
+		}
+		r.Occurrences = 1
+		index[k] = len(out)
+		out = append(out, r)
+	}
+	return out
+}
+
+// hostKey maps a URL asset to its lowercase host so findings on different URLs
+// of the same host deduplicate; non-URL assets are keyed by their own value.
+func hostKey(asset string) string {
+	a := strings.TrimSpace(asset)
+	if strings.Contains(a, "://") {
+		if u, err := url.Parse(a); err == nil && u.Host != "" {
+			return strings.ToLower(u.Host)
+		}
+	}
+	return strings.ToLower(a)
 }
 
 // severityOfScore names the CVSS band a score falls in, which is what a scanner

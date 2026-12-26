@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -26,21 +27,22 @@ func TestAuthBuildHeaderAndCookie(t *testing.T) {
 }
 
 func TestAuthBuildPerformsFormLoginWithCSRF(t *testing.T) {
-	var gotUser, gotPass, gotToken string
+	var gotUser, gotPass, gotToken, gotSubmit string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/login":
 			if r.Method == http.MethodGet {
 				_, _ = w.Write([]byte(`<html><form method="post" action="/session">
 					<input type="hidden" name="csrf_token" value="tok-123">
-					<input name="user"><input name="pass" type="password"></form></html>`))
+					<input name="user"><input name="pass" type="password">
+					<input type="submit" name="Login" value="Login"></form></html>`))
 				return
 			}
 			http.Error(w, "no", http.StatusMethodNotAllowed)
 		case "/session":
 			_ = r.ParseForm()
-			gotUser, gotPass, gotToken = r.FormValue("user"), r.FormValue("pass"), r.FormValue("csrf_token")
-			if gotUser != "alice" || gotPass != "s3cret" || gotToken != "tok-123" {
+			gotUser, gotPass, gotToken, gotSubmit = r.FormValue("user"), r.FormValue("pass"), r.FormValue("csrf_token"), r.FormValue("Login")
+			if gotUser != "alice" || gotPass != "s3cret" || gotToken != "tok-123" || gotSubmit != "Login" {
 				http.Error(w, "bad credentials", http.StatusUnauthorized)
 				return
 			}
@@ -67,8 +69,117 @@ func TestAuthBuildPerformsFormLoginWithCSRF(t *testing.T) {
 	if !strings.Contains(cookie, "session=sess-xyz") || !strings.Contains(cookie, "pref=1") {
 		t.Errorf("login cookies = %q, want session and pre-existing cookie", cookie)
 	}
-	if gotUser != "alice" || gotPass != "s3cret" || gotToken != "tok-123" {
-		t.Errorf("form posted user=%q pass=%q csrf=%q", gotUser, gotPass, gotToken)
+	if gotUser != "alice" || gotPass != "s3cret" || gotToken != "tok-123" || gotSubmit != "Login" {
+		t.Errorf("form posted user=%q pass=%q csrf=%q submit=%q", gotUser, gotPass, gotToken, gotSubmit)
+	}
+}
+
+func TestAuthLoginCollectsContextPathCookie(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/app/login":
+			if r.Method == http.MethodGet {
+				_, _ = w.Write([]byte(`<form method="post" action="/app/login"><input name="username"><input name="password" type="password"></form>`))
+				return
+			}
+			_ = r.ParseForm()
+			if r.FormValue("username") != "alice" || r.FormValue("password") != "secret" {
+				http.Error(w, "bad", http.StatusUnauthorized)
+				return
+			}
+			http.SetCookie(w, &http.Cookie{Name: "JSESSIONID", Value: "scoped", Path: "/app"})
+			http.Redirect(w, r, "/app/home", http.StatusFound)
+		case "/app/home":
+			_, _ = w.Write([]byte("home"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	a := &authFlags{loginURL: srv.URL + "/app/login", user: "alice", pass: "secret", userField: "username", passField: "password"}
+	auth, err := a.build(context.Background(), sources.Env{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := auth.Header("Cookie"); !strings.Contains(got, "JSESSIONID=scoped") {
+		t.Errorf("context-path cookie missing: %q", got)
+	}
+}
+
+func TestAuthBuildJSONLoginCapturesTokenAndFallsBackToEmail(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/login" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method == http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["email"] != "alice@example.test" || body["password"] != "s3cret" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		http.SetCookie(w, &http.Cookie{Name: "session", Value: "sess-json", Path: "/"})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"authentication":{"token":"jwt-token-123456"}}`))
+	}))
+	defer srv.Close()
+
+	a := &authFlags{loginURL: srv.URL + "/api/login", user: "alice@example.test", pass: "s3cret", userField: "username", passField: "password"}
+	auth, err := a.build(context.Background(), sources.Env{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := auth.Header("Authorization"); got != "Bearer jwt-token-123456" {
+		t.Errorf("Authorization = %q, want Bearer token", got)
+	}
+	if got := auth.Header("Cookie"); !strings.Contains(got, "session=sess-json") {
+		t.Errorf("JSON login cookie missing: %q", got)
+	}
+}
+
+func TestAuthBuildRefreshRenewsExpiredSession(t *testing.T) {
+	var session string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/login" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`<form method="post" action="/login"><input name="username"><input name="password" type="password"></form>`))
+			return
+		}
+		_ = r.ParseForm()
+		if r.FormValue("username") != "alice" || r.FormValue("password") != "secret" {
+			http.Error(w, "bad", http.StatusUnauthorized)
+			return
+		}
+		http.SetCookie(w, &http.Cookie{Name: "session", Value: session, Path: "/"})
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+	session = "s1"
+	a := &authFlags{loginURL: srv.URL + "/login", user: "alice", pass: "secret", userField: "username", passField: "password"}
+	auth, err := a.build(context.Background(), sources.Env{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(auth.Header("Cookie"), "session=s1") {
+		t.Fatalf("initial cookie = %q", auth.Header("Cookie"))
+	}
+	session = "s2"
+	if !auth.Refresh() {
+		t.Fatal("Refresh returned false")
+	}
+	if got := auth.Header("Cookie"); !strings.Contains(got, "session=s2") {
+		t.Errorf("refreshed cookie = %q, want session=s2", got)
+	}
+	if auth.Refresh() {
+		t.Error("consecutive Refresh inside cooldown should be skipped")
 	}
 }
 

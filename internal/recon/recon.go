@@ -73,6 +73,7 @@ func DefaultRegistry() *sources.Registry {
 
 	// URL-level analysis.
 	reg.Register(native.NewWebCrawl())   // url -> same-host links, scripts, forms and parameters
+	reg.Register(native.NewParamFuzz())  // url -> hidden query parameters discovered by response diffing (heavy)
 	reg.Register(native.NewWebVuln())    // url -> active XSS/SQLi/redirect/traversal/CSRF checks (heavy)
 	reg.Register(native.NewURLParams())  // url -> query parameters (inventory)
 	reg.Register(native.NewBypass403())  // url -> access-control bypass findings (heavy)
@@ -85,17 +86,18 @@ func DefaultRegistry() *sources.Registry {
 	reg.Register(native.NewServiceHTTP()) // service ip:port -> HTTP(S) URL on non-standard ports
 
 	// Shell-out tools: used when installed, skipped otherwise.
-	reg.Register(pdtools.NewSubfinder())    // domain -> subdomains (aggregated passive)
-	reg.Register(pdtools.NewGau())          // domain -> historical URLs (passive)
-	reg.Register(pdtools.NewDNSx())         // host -> addresses, CNAME
-	reg.Register(pdtools.NewHTTPX())        // host -> url, tech-detect, favicon
-	reg.Register(pdtools.NewNaabu())        // ip -> open ports (heavy)
-	reg.Register(pdtools.NewMasscan())      // ip -> open ports, internet-scale (heavy)
-	reg.Register(pdtools.NewNmap())         // ip -> service, product/version (heavy)
-	reg.Register(pdtools.NewFingerprintx()) // service -> non-HTTP protocol + banner
-	reg.Register(pdtools.NewKatana())       // url -> crawled URLs, endpoints (heavy)
-	reg.Register(pdtools.NewNuclei())       // url -> findings (heavy)
-	reg.Register(pdtools.NewTrufflehog())   // repository -> verified secrets (heavy)
+	reg.Register(pdtools.NewSubfinder())      // domain -> subdomains (aggregated passive)
+	reg.Register(pdtools.NewGau())            // domain -> historical URLs (passive)
+	reg.Register(pdtools.NewDNSx())           // host -> addresses, CNAME
+	reg.Register(pdtools.NewHTTPX())          // host -> url, tech-detect, favicon
+	reg.Register(pdtools.NewNaabu())          // ip -> open ports (heavy)
+	reg.Register(pdtools.NewMasscan())        // ip -> open ports, internet-scale (heavy)
+	reg.Register(pdtools.NewNmap())           // ip -> service, product/version (heavy)
+	reg.Register(pdtools.NewFingerprintx())   // service -> non-HTTP protocol + banner
+	reg.Register(pdtools.NewKatana())         // url -> crawled URLs, endpoints (heavy)
+	reg.Register(pdtools.NewKatanaHeadless()) // url -> JS/XHR URLs via headless browser once per origin (heavy)
+	reg.Register(pdtools.NewNuclei())         // url -> findings (heavy)
+	reg.Register(pdtools.NewTrufflehog())     // repository -> verified secrets (heavy)
 
 	// Premium engines: used when a key is present, skipped otherwise.
 	reg.Register(premium.NewShodan())         // ip -> services, CPEs, known CVEs (keyed)

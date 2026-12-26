@@ -5,6 +5,8 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"path"
+	"strings"
 	"time"
 
 	"github.com/BhargavPalan/Fal-X/internal/graph"
@@ -14,15 +16,36 @@ import (
 // dirBustPaths are common application, API and operational paths worth finding
 // without requiring an external wordlist tool.
 var dirBustPaths = []string{
-	"admin", "admin/", "login", "signin", "signup", "register", "dashboard",
-	"console", "manager/", "phpmyadmin", "wp-admin/", "wp-login.php", "api",
-	"api/", "api/v1", "api/v2", "api/docs", "api/swagger", "swagger",
-	"swagger-ui", "swagger.json", "openapi.json", "graphql", "graphiql",
-	"backup/", "old/", "test/", "dev/", "staging/", "uploads/", "files/",
-	"static/", "assets/", "health", "healthz", "status", "metrics", "debug/",
-	"actuator/", "actuator/health", "server-status", "crossdomain.xml",
-	"clientaccesspolicy.xml", "manifest.json", "asset-manifest.json",
-	"robots.txt", "sitemap.xml",
+	"admin", "admin/", "admin/login", "admin/index.php", "administrator/",
+	"login", "signin", "sign-in", "signup", "register", "dashboard", "console",
+	"manager/", "manager/html", "phpmyadmin", "phpmyadmin/", "wp-admin/",
+	"wp-login.php", "wp-content/", "wp-json/", "user/", "users/", "account/",
+	"profile/", "settings/", "api", "api/", "api/v1", "api/v2", "api/v3",
+	"api/docs", "api/swagger", "api/swagger.json", "api/openapi.json",
+	"api/users", "api/login", "api/health", "api/debug", "v1", "v2",
+	"swagger", "swagger/", "swagger-ui", "swagger-ui.html", "swagger.json",
+	"openapi.json", "openapi.yaml", "api-docs", "v2/api-docs", "v3/api-docs",
+	"graphql", "graphiql", "graphql/schema", "playground",
+	"backup", "backup/", "backups/", "bak/", "old/", "old/backup/", "test/",
+	"tests/", "dev/", "development/", "staging/", "stage/", "demo/", "tmp/",
+	"uploads/", "upload/", "files/", "file/", "download/", "downloads/",
+	"data/", "logs/", "private/", "internal/", "config/", "config", "settings",
+	"index", "app", "server", "web", "database", "db", "static/", "assets/",
+	"health", "healthz", "healthcheck", "ready", "readiness", "live", "liveness",
+	"status", "info", "version", "metrics", "prometheus", "debug/", "debug",
+	"debug/vars", "debug/pprof/", "trace", "env", "server-status", "server-info",
+	"nginx_status", "phpinfo.php", "info.php", "test.php",
+	"actuator", "actuator/", "actuator/health", "actuator/info",
+	"actuator/env", "actuator/metrics", "actuator/mappings", "actuator/beans",
+	"actuator/loggers", "actuator/heapdump", "actuator/threaddump",
+	"jolokia/", "jmx-console/", "web-console/", "hawtio/",
+	".git/HEAD", ".git/config", ".env", ".env.local", ".env.production",
+	".svn/entries", ".hg/requires", ".DS_Store", "robots.txt", "sitemap.xml",
+	"crossdomain.xml", "clientaccesspolicy.xml", "manifest.json",
+	"asset-manifest.json", "service-worker.js", "sw.js", "security.txt",
+	".well-known/security.txt", ".well-known/openid-configuration",
+	".well-known/assetlinks.json", "sso", "oauth", "oauth2", "auth/login",
+	"auth/register", "logout", "error", "404", "500", "readme.txt", "README.md",
 }
 
 // DirBust performs lightweight content discovery on a web target. It probes a
@@ -46,7 +69,7 @@ func (d *DirBust) Capability() sources.Capability {
 	return sources.Capability{
 		Name:     "native/dirbust",
 		Consumes: []graph.EntityType{graph.TypeHost, graph.TypeIP, graph.TypeService},
-		Produces: []graph.EntityType{graph.TypeURL},
+		Produces: []graph.EntityType{graph.TypeURL, graph.TypeFinding},
 		Passive:  false,
 		Heavy:    true,
 		Cost:     2,
@@ -68,6 +91,12 @@ func (d *DirBust) Collect(ctx context.Context, in graph.Entity, sink sources.Sin
 		// Baseline a random missing path so a catch-all SPA or soft-404 server
 		// does not turn every probe into a discovered URL.
 		_, missBody, missOK := d.get(ctx, base+"/falx-nonexistent-6e4b2a1c")
+		type discoveredBase struct {
+			url  string
+			path string
+			body []byte
+		}
+		var bases []discoveredBase
 		for _, p := range dirBustPaths {
 			u := base + "/" + p
 			status, body, ok := d.get(ctx, u)
@@ -79,6 +108,27 @@ func (d *DirBust) Collect(ctx context.Context, in graph.Entity, sink sources.Sin
 					continue
 				}
 				sink.Entity(graph.TypeURL, u, u)
+				if status == http.StatusOK && len(bases) < 8 && !strings.HasSuffix(p, "/") && path.Ext(p) == "" {
+					bases = append(bases, discoveredBase{url: base, path: "/" + p, body: body})
+				}
+			}
+		}
+		// Automatic backup-variant sweep for discovered extensionless endpoints:
+		// /config -> /config.bak, /config~, /config.old, /config.save, /config.zip.
+		for _, b := range bases {
+			for _, suffix := range []string{".bak", ".old", ".save", "~", ".zip"} {
+				variant := b.url + b.path + suffix
+				status, body, ok := d.get(ctx, variant)
+				if !ok || status != http.StatusOK || len(body) == 0 || bytes.Equal(body, b.body) {
+					continue
+				}
+				if missesLike(missOK, body, missBody, rootBody) {
+					continue
+				}
+				vue := sink.Entity(graph.TypeURL, variant, variant)
+				recordWebFinding(sink, vue, "medium exposed-backup-file "+b.path+suffix, "exposed_backup",
+					"GET "+variant+" returned a different 200 response than "+b.url+b.path,
+					"curl -sSk '"+variant+"'", 0.75)
 			}
 		}
 		return nil

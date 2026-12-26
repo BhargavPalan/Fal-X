@@ -19,19 +19,30 @@ import (
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8089", "loopback address to listen on")
+	stress := flag.Bool("stress", false, "serve the extended multi-vulnerability stress lab")
 	flag.Parse()
 	base := "http://" + *addr
+	handler := lab.Handler()
+	if *stress {
+		handler = lab.StressHandler()
+	}
 	fmt.Println("vulnlab listening on", base)
-	fmt.Println("planted bugs:")
-	for _, b := range lab.Planted() {
-		fmt.Printf("  %-14s %s\n", b.Class, b.Path)
+	if *stress {
+		fmt.Println("profile: stress (easy + medium + hard planted bugs)")
+		fmt.Println("  includes CORS API, GraphQL introspection, OpenAPI spec, sourcemap,")
+		fmt.Println("  TRACE, unsafe cookies, missing headers, exposed .env/.git/SQL, /dashboard, /login")
+	} else {
+		fmt.Println("planted bugs:")
+		for _, b := range lab.Planted() {
+			fmt.Printf("  %-14s %s\n", b.Class, b.Path)
+		}
 	}
 	fmt.Println("benchmark URLs:")
 	for _, u := range lab.URLs(base) {
 		fmt.Println("  ", u)
 	}
 	fmt.Fprintln(os.Stderr, "vulnlab is an intentionally vulnerable local test target; do not expose it publicly")
-	if err := http.ListenAndServe(*addr, lab.Handler()); err != nil {
+	if err := http.ListenAndServe(*addr, handler); err != nil {
 		log.Fatal(err)
 	}
 }

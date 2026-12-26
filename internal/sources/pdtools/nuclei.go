@@ -106,7 +106,7 @@ type nucleiLine struct {
 // Collect runs nuclei against the URL, records each match as a finding on the URL
 // and attaches the template's metadata to a finding entity in the graph.
 func (n *Nuclei) Collect(ctx context.Context, in graph.Entity, sink sources.Sink) error {
-	if !safeArg(in.Key) {
+	if !safeArg(in.Key) || sources.IsStaticAssetURL(in.Key) {
 		return nil
 	}
 	// Nuclei scans a whole host's templates from one target URL. Page URLs on the

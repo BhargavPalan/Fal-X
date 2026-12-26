@@ -7,7 +7,9 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BhargavPalan/Fal-X/internal/graph"
@@ -16,11 +18,17 @@ import (
 
 // WebVuln runs a small, bounded set of active web checks against a discovered
 // URL: reflected cross-site scripting, error-based SQL injection, open redirect,
-// path traversal and missing CSRF tokens on state-changing forms. It never
-// follows redirects or submits forms, so a check cannot leave the scoped host or
-// change state. It is heavy and runs only in full mode with an explicit scope.
+// path traversal, missing CSRF tokens and safe POST form probes (XSS, SQLi and
+// simple command injection). It never follows redirects, and state-changing or
+// credential forms are skipped so probing cannot alter account or record state.
 type WebVuln struct {
 	Client Doer
+
+	jwtMu   sync.Mutex
+	jwtSeen map[string]bool
+
+	extraMu   sync.Mutex
+	extraSeen map[string]bool
 }
 
 // NewWebVuln returns the active checker with a redirect-free probe client.
@@ -114,15 +122,22 @@ var (
 // bounded number of requests, compares against a baseline response and only
 // records a confirmed hit.
 func (w *WebVuln) Collect(ctx context.Context, in graph.Entity, sink sources.Sink) error {
+	if sources.IsStaticAssetURL(in.Key) {
+		return nil
+	}
 	u, ok := parseWebURL(in.Key)
 	if !ok {
 		return nil
 	}
 	baseBody, baseStatus, baseType, ok := w.get(ctx, in.Key)
-	if !ok || baseStatus < 200 || baseStatus >= 400 {
+	if !ok {
 		return nil
 	}
 	self := sink.Entity(graph.TypeURL, in.Key, in.Key)
+	w.analyzeJWTs(ctx, baseBody, sink, self)
+	if baseStatus >= 200 && baseStatus < 300 {
+		w.checkJWTTamper(ctx, u, baseBody, baseStatus, sink, self)
+	}
 
 	// Forms are only parsed from an HTML response.
 	if isHTML(baseType) {
@@ -130,6 +145,18 @@ func (w *WebVuln) Collect(ctx context.Context, in graph.Entity, sink sources.Sin
 			sink.Fact(self, "finding", "medium csrf-missing-token "+f, 0.7)
 			sink.Fact(self, "exposure", "csrf_missing_token", 0.7)
 		}
+		w.probePostForms(ctx, u, baseBody, sink, self)
+		w.checkDefaultCredentials(ctx, u, baseBody, sink, self)
+		w.probeUploadForms(ctx, u, baseBody, sink, self)
+	}
+	w.probeJSONAuthInjection(ctx, u, sink, self)
+	if baseStatus >= 200 && baseStatus < 300 {
+		w.checkAuthBypass(ctx, u, baseBody, baseStatus, sink, self)
+		w.checkIDOR(ctx, u, baseBody, baseStatus, sink, self)
+	}
+	w.checkXXE(ctx, u, baseBody, sink, self)
+	if isHTML(baseType) && baseStatus >= 200 && baseStatus < 300 {
+		w.checkHostHeaderInjection(ctx, u, sink, self)
 	}
 
 	q := u.Query()
@@ -146,14 +173,59 @@ func (w *WebVuln) Collect(ctx context.Context, in graph.Entity, sink sources.Sin
 	if len(names) > maxVulnParams {
 		names = names[:maxVulnParams]
 	}
+	idorTried := 0
+	for _, name := range names {
+		if idorTried >= 2 {
+			break
+		}
+		if idorParamRe.MatchString(name) {
+			idorTried++
+			if w.checkIDORQuery(ctx, u, name, baseBody, baseStatus, sink, self) {
+				break
+			}
+		}
+	}
 	for _, name := range names {
 		if w.checkXSS(ctx, u, name, baseBody, baseType, sink, self) {
 			break // one finding per class per URL is enough
 		}
 	}
+	sqliFound := false
 	for _, name := range names {
 		if w.checkSQLi(ctx, u, name, baseBody, sink, self) {
+			sqliFound = true
 			break
+		}
+	}
+	if !sqliFound {
+		blindTried := 0
+		for _, name := range names {
+			if blindTried >= 2 {
+				break
+			}
+			if !blindSQLiParamRe.MatchString(name) {
+				continue
+			}
+			blindTried++
+			if w.checkBlindSQLi(ctx, u, name, sink, self) {
+				sqliFound = true
+				break
+			}
+		}
+	}
+	if !sqliFound {
+		boolTried := 0
+		for _, name := range names {
+			if boolTried >= 2 {
+				break
+			}
+			if !blindSQLiParamRe.MatchString(name) {
+				continue
+			}
+			boolTried++
+			if w.checkBooleanSQLi(ctx, u, name, sink, self) {
+				break
+			}
 		}
 	}
 	for _, name := range names {
@@ -164,6 +236,28 @@ func (w *WebVuln) Collect(ctx context.Context, in graph.Entity, sink sources.Sin
 	for _, name := range names {
 		if traversalParams[strings.ToLower(name)] && w.checkTraversal(ctx, u, name, sink, self) {
 			break
+		}
+	}
+	for _, name := range names {
+		if ssrfParams[strings.ToLower(name)] && w.checkSSRFGet(ctx, u, name, sink, self) {
+			break
+		}
+	}
+	for _, name := range names {
+		if w.checkSSTI(ctx, u, name, baseBody, baseType, sink, self) {
+			break
+		}
+	}
+	for _, name := range names {
+		if w.checkCRLF(ctx, u, name, sink, self) {
+			break
+		}
+	}
+	for _, name := range names {
+		if cmdParamNames.MatchString(name) || cmdPathNames.MatchString(u.Path) {
+			if w.checkBlindCommandGET(ctx, u, name, sink, self) {
+				break
+			}
 		}
 	}
 	return nil
@@ -199,11 +293,20 @@ func (w *WebVuln) getHeaders(ctx context.Context, rawURL string) ([]byte, int, h
 	return body, resp.StatusCode, resp.Header, true
 }
 
-// withParam returns u with parameter name set to value and the others cleared,
-// so the probe changes exactly one input.
+// withParam returns u with parameter name set to value. Other parameters keep
+// their existing values so companion controls a form needs (for example a
+// submit marker) stay present while the probed input changes.
 func withParam(u *url.URL, name, value string) string {
 	next := *u
-	q := url.Values{}
+	q := next.Query()
+	for key, vals := range q {
+		if key == name {
+			continue
+		}
+		if len(vals) == 0 || vals[0] == "" {
+			q.Set(key, "1")
+		}
+	}
 	q.Set(name, value)
 	next.RawQuery = q.Encode()
 	return next.String()
@@ -224,8 +327,10 @@ func (w *WebVuln) checkXSS(ctx context.Context, u *url.URL, name string, baseBod
 	// The exact payload must appear unescaped, and it must not have been present in
 	// the baseline page (which would mean the page echoes a static template).
 	if strings.Contains(string(body), xssMarker) && !strings.Contains(string(baseBody), xssMarker) {
-		sink.Fact(self, "finding", "high reflected-xss "+name, 0.85)
-		sink.Fact(self, "exposure", "reflected_xss", 0.85)
+		probeURL := withParam(u, name, xssMarker)
+		recordWebFinding(sink, self, "high reflected-xss "+name, "reflected_xss",
+			"payload "+xssMarker+" was reflected unescaped in the response",
+			"curl -sSk '"+probeURL+"'", 0.85)
 		return true
 	}
 	return false
@@ -240,13 +345,18 @@ func (w *WebVuln) checkSQLi(ctx context.Context, u *url.URL, name string, baseBo
 	lowerBody := strings.ToLower(string(body))
 	for _, sig := range sqliErrors {
 		if strings.Contains(lowerBody, sig) && !strings.Contains(lowerBase, sig) {
-			sink.Fact(self, "finding", "high sql-injection "+name, 0.85)
-			sink.Fact(self, "exposure", "sql_injection", 0.85)
+			probeURL := withParam(u, name, "falx'")
+			recordWebFinding(sink, self, "high sql-injection "+name, "sql_injection",
+				"quoted parameter produced database error signature "+strconvQuote(sig),
+				"curl -sSk '"+probeURL+"'", 0.85)
 			return true
 		}
 	}
 	return false
 }
+
+// strconvQuote quotes a short signature for readable evidence text.
+func strconvQuote(s string) string { return `"` + s + `"` }
 
 func (w *WebVuln) checkRedirect(ctx context.Context, u *url.URL, name string, sink sources.Sink, self graph.Ref) bool {
 	if !redirectParams[strings.ToLower(name)] {
@@ -260,15 +370,19 @@ func (w *WebVuln) checkRedirect(ctx context.Context, u *url.URL, name string, si
 	// open redirect. Relative locations stay silent.
 	if status >= 300 && status < 400 {
 		if loc := strings.TrimSpace(hdr.Get("Location")); pointsToProbeHost(loc) {
-			sink.Fact(self, "finding", "medium open-redirect "+name, 0.85)
-			sink.Fact(self, "exposure", "open_redirect", 0.85)
+			probeURL := withParam(u, name, redirectProbe)
+			recordWebFinding(sink, self, "medium open-redirect "+name, "open_redirect",
+				"HTTP "+strconv.Itoa(status)+" Location: "+loc,
+				"curl -sSk -i '"+probeURL+"'", 0.85)
 			return true
 		}
 	}
 	// A meta refresh to the probe host is the scriptless equivalent.
 	if tag := metaRefresh.FindString(string(body)); tag != "" && strings.Contains(tag, "falx-open-redirect.example") {
-		sink.Fact(self, "finding", "medium open-redirect "+name, 0.8)
-		sink.Fact(self, "exposure", "open_redirect", 0.8)
+		probeURL := withParam(u, name, redirectProbe)
+		recordWebFinding(sink, self, "medium open-redirect "+name, "open_redirect",
+			"meta refresh pointed at falx-open-redirect.example",
+			"curl -sSk '"+probeURL+"'", 0.8)
 		return true
 	}
 	return false
@@ -292,6 +406,8 @@ func (w *WebVuln) checkTraversal(ctx context.Context, u *url.URL, name string, s
 	payloads := []string{
 		"../../../../../../etc/passwd",
 		"..\\..\\..\\..\\..\\..\\windows\\win.ini",
+		"../../../../../../../../../../../../etc/passwd",
+		"..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\windows\\win.ini",
 		"....//....//....//....//etc/passwd",
 	}
 	for _, payload := range payloads {
@@ -301,8 +417,10 @@ func (w *WebVuln) checkTraversal(ctx context.Context, u *url.URL, name string, s
 		}
 		for _, sig := range traversalResponseSignatures {
 			if strings.Contains(string(body), sig) {
-				sink.Fact(self, "finding", "high path-traversal "+name, 0.85)
-				sink.Fact(self, "exposure", "path_traversal", 0.85)
+				probeURL := withParam(u, name, payload)
+				recordWebFinding(sink, self, "high path-traversal "+name, "path_traversal",
+					"payload returned file signature "+strconvQuote(sig),
+					"curl -sSk '"+probeURL+"'", 0.85)
 				return true
 			}
 		}

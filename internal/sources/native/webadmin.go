@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BhargavPalan/Fal-X/internal/graph"
@@ -103,6 +104,12 @@ var adminProbes = []adminProbe{
 		allOf:   []string{"Management Console"},
 	},
 	{
+		path:    "/console",
+		class:   "debug_endpoint",
+		finding: "high exposed-werkzeug-console /console",
+		allOf:   []string{"Interactive Console", "Werkzeug Debugger"},
+	},
+	{
 		path:    "/manager/html",
 		class:   "admin_interface",
 		finding: "high exposed-tomcat-manager /manager/html",
@@ -154,6 +161,9 @@ func looksLikeLoginPage(body []byte) bool {
 // and heavy, so it runs only in full mode with an explicit scope.
 type WebAdmin struct {
 	Client Doer
+
+	mu   sync.Mutex
+	seen map[string]bool
 }
 
 // NewWebAdmin returns the prober with a redirect-free probe client.
@@ -163,11 +173,12 @@ func NewWebAdmin() *WebAdmin {
 	return &WebAdmin{Client: c}
 }
 
-// Capability marks it active, heavy and consuming a host.
+// Capability marks it active, heavy and consuming a host, service or URL. A URL
+// adds its first path segment as an application context prefix.
 func (a *WebAdmin) Capability() sources.Capability {
 	return sources.Capability{
 		Name:     "native/webadmin",
-		Consumes: []graph.EntityType{graph.TypeHost, graph.TypeIP, graph.TypeService},
+		Consumes: []graph.EntityType{graph.TypeHost, graph.TypeIP, graph.TypeService, graph.TypeURL},
 		Produces: []graph.EntityType{graph.TypeFinding, graph.TypeURL},
 		Passive:  false,
 		Heavy:    true,
@@ -178,8 +189,13 @@ func (a *WebAdmin) Capability() sources.Capability {
 // Available is always true; it uses the standard library.
 func (a *WebAdmin) Available(sources.Env) bool { return true }
 
-// Collect probes each admin or debug path on the host's working scheme.
+// Collect probes each admin or debug path on the host's working scheme. For a
+// URL input it probes under the application's first path segment (for example
+// /WebGoat/actuator) so apps mounted on a context path are covered too.
 func (a *WebAdmin) Collect(ctx context.Context, in graph.Entity, sink sources.Sink) error {
+	if in.Type == graph.TypeURL {
+		return a.collectContext(ctx, in, sink)
+	}
 	host := in.Key
 	scheme := a.workingScheme(ctx, host)
 	if scheme == "" {
@@ -190,7 +206,11 @@ func (a *WebAdmin) Collect(ctx context.Context, in graph.Entity, sink sources.Si
 		typ = graph.TypeHost
 	}
 	self := sink.Entity(typ, host, host)
-	base := scheme + "://" + host
+	a.probeBase(ctx, scheme+"://"+host, self, sink)
+	return nil
+}
+
+func (a *WebAdmin) probeBase(ctx context.Context, base string, self graph.Ref, sink sources.Sink) {
 	for _, p := range adminProbes {
 		body, status, ok := a.get(ctx, base+p.path)
 		if !ok || status < 200 || status >= 300 {
@@ -204,7 +224,43 @@ func (a *WebAdmin) Collect(ctx context.Context, in graph.Entity, sink sources.Si
 		sink.Fact(self, "finding", p.finding, 0.8)
 		sink.Fact(self, "exposure", p.class, 0.8)
 	}
+}
+
+func (a *WebAdmin) collectContext(ctx context.Context, in graph.Entity, sink sources.Sink) error {
+	if in.SeedDistance > 1 {
+		return nil
+	}
+	u, ok := parseWebURL(in.Key)
+	if !ok {
+		return nil
+	}
+	trimmed := strings.Trim(u.Path, "/")
+	if trimmed == "" {
+		return nil
+	}
+	first, _, _ := strings.Cut(trimmed, "/")
+	if first == "" || staticPrefixes[strings.ToLower(first)] {
+		return nil
+	}
+	base := u.Scheme + "://" + u.Host + "/" + first
+	a.mu.Lock()
+	if a.seen == nil {
+		a.seen = map[string]bool{}
+	}
+	if a.seen[base] {
+		a.mu.Unlock()
+		return nil
+	}
+	a.seen[base] = true
+	a.mu.Unlock()
+	self := sink.Entity(graph.TypeURL, in.Key, in.Key)
+	a.probeBase(ctx, base, self, sink)
 	return nil
+}
+
+var staticPrefixes = map[string]bool{
+	"static": true, "assets": true, "css": true, "js": true, "images": true,
+	"img": true, "fonts": true, "media": true, "favicon.ico": true, "robots.txt": true,
 }
 
 func (p adminProbe) matches(body []byte) bool {

@@ -36,13 +36,13 @@ func NewJSAnalysis() *JSAnalysis {
 	return &JSAnalysis{Client: newProbeClient(15 * time.Second)}
 }
 
-// Capability marks it active and heavy, consuming a URL and producing endpoints, the map
-// document, and an exposure finding.
+// Capability marks it active and heavy, consuming a URL and producing endpoints,
+// concrete URLs for API-like paths, the map document, and an exposure finding.
 func (j *JSAnalysis) Capability() sources.Capability {
 	return sources.Capability{
 		Name:     "native/jsanalysis",
 		Consumes: []graph.EntityType{graph.TypeURL},
-		Produces: []graph.EntityType{graph.TypeEndpoint, graph.TypeDocument, graph.TypeFinding},
+		Produces: []graph.EntityType{graph.TypeEndpoint, graph.TypeURL, graph.TypeDocument, graph.TypeFinding},
 		Passive:  false,
 		Heavy:    true,
 		Cost:     2,
@@ -68,14 +68,47 @@ func (j *JSAnalysis) Collect(ctx context.Context, in graph.Entity, sink sources.
 		return nil
 	}
 	self := sink.Entity(graph.TypeURL, raw, raw)
+	analyzeJWTs(ctx, body, sink, self)
+	excavate(body, self, self, u.Hostname(), sink)
 
-	for _, ep := range endpointsIn(body) {
+	for i, ep := range endpointsIn(body) {
 		e := sink.Entity(graph.TypeEndpoint, ep, ep)
 		sink.Edge(self, e, graph.RelHasEndpoint, 0.6)
+		if i < 50 {
+			if target := jsEndpointURL(u, ep); target != "" {
+				sink.Entity(graph.TypeURL, target, target)
+			}
+		}
 	}
 
 	j.checkSourceMap(ctx, u, raw, body, self, sink)
 	return nil
+}
+
+// jsEndpointURL turns a root-relative path found in JavaScript into a URL on
+// the script's origin so the crawler and active checks can inspect it. Static
+// files, logout paths and state-changing paths are left as endpoint leads only.
+func jsEndpointURL(script *url.URL, endpoint string) string {
+	endpoint = strings.TrimSpace(endpoint)
+	if script == nil || script.Host == "" || !strings.HasPrefix(endpoint, "/") ||
+		strings.Contains(endpoint, "..") || sources.IsLogoutURL(endpoint) || sensitiveFormRe.MatchString(endpoint) {
+		return ""
+	}
+	trimmed := strings.Trim(endpoint, "/")
+	if trimmed == "" {
+		return ""
+	}
+	first, _, _ := strings.Cut(trimmed, "/")
+	if staticPrefixes[strings.ToLower(first)] {
+		return ""
+	}
+	lower := strings.ToLower(endpoint)
+	for _, ext := range []string{".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".map"} {
+		if strings.HasSuffix(lower, ext) {
+			return ""
+		}
+	}
+	return script.Scheme + "://" + script.Host + endpoint
 }
 
 // checkSourceMap follows a sourceMappingURL, and when the map is reachable and lists

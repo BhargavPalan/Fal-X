@@ -55,8 +55,13 @@ func (b *Bypass403) Collect(ctx context.Context, in graph.Entity, sink sources.S
 	self := sink.Entity(graph.TypeURL, in.Key, in.Key)
 	for _, t := range bypassTechniques(u) {
 		if b.status(ctx, t.url, t.header) == http.StatusOK {
-			sink.Fact(self, "finding", "high access-control-bypass "+t.name, 0.8)
-			sink.Fact(self, "exposure", "access_control_bypass", 0.8)
+			curl := "curl -sSk '" + t.url + "'"
+			for k, v := range t.header {
+				curl = "curl -sSk -H '" + k + ": " + v + "' '" + t.url + "'"
+			}
+			recordWebFinding(sink, self, "high access-control-bypass "+t.name, "access_control_bypass",
+				"request "+t.url+" (technique "+t.name+") returned HTTP 200 where the baseline was denied",
+				curl, 0.8)
 			return nil
 		}
 	}

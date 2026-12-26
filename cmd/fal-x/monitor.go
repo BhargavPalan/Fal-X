@@ -11,6 +11,7 @@ import (
 	"github.com/BhargavPalan/Fal-X/internal/logging"
 	"github.com/BhargavPalan/Fal-X/internal/monitor"
 	"github.com/BhargavPalan/Fal-X/internal/recon"
+	"github.com/BhargavPalan/Fal-X/internal/sources"
 )
 
 // runMonitor re-scans one or more seeds on a schedule and reports what changed since the
@@ -19,7 +20,7 @@ func runMonitor(ctx context.Context, args []string) error {
 	fs := flagSet("monitor")
 	dsn := fs.String("dsn", "", "Postgres connection string (default $FALX_DSN)")
 	org := fs.String("org", "", "organization slug (default $FALX_ORG, then \"default\")")
-	mode := fs.String("mode", "active", "passive (no packets to the target), active, or full")
+	mode := fs.String("mode", "full", "passive (no packets to the target), active, or full (default)")
 	depth := fs.Int("depth", 2, "how many hops from a seed the engine may follow (0 = unbounded)")
 	budget := fs.Int("budget", 2000, "total source-call budget (0 = unbounded)")
 	fanout := fs.Int("max-fanout", 1000, "cap on new entities enqueued per source call (0 = unbounded)")
@@ -78,7 +79,11 @@ func runMonitor(ctx context.Context, args []string) error {
 		return err
 	}
 	if *mode == "full" && policy.Empty() {
-		return logging.Usagef("full mode runs active vulnerability checks; pass --scope <domain|cidr> or --scope-file")
+		policy, err = deriveTargetScope(seeds)
+		if err != nil {
+			return err
+		}
+		logging.Info("scope: using target(s) as scope; pass --scope to override")
 	}
 	if seeds, err = scopeSeeds(policy, seeds); err != nil {
 		return err
@@ -109,6 +114,7 @@ func runMonitor(ctx context.Context, args []string) error {
 		return err
 	}
 	env.Auth = authCfg
+	env.Throttle = sources.NewThrottle()
 	env.ToolTimeout = *toolTimeout
 	env.NucleiSeverity = *nucleiSeverity
 	env.NucleiTags = *nucleiTags

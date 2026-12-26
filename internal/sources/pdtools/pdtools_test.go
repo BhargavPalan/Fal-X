@@ -2,12 +2,29 @@ package pdtools
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BhargavPalan/Fal-X/internal/graph"
 	"github.com/BhargavPalan/Fal-X/internal/sources"
 )
+
+func TestHelperProcessExitNonZero(t *testing.T) {
+	if os.Getenv("FALX_PD_HELPER_EXIT") != "1" {
+		return
+	}
+	os.Exit(1)
+}
+
+func TestExecRunnerTreatsExitWithoutOutputAsNoMatches(t *testing.T) {
+	ctx := sources.WithEnv(context.Background(), sources.Env{Vars: map[string]string{"FALX_PD_HELPER_EXIT": "1"}})
+	out, err := (execRunner{timeout: 30 * time.Second}).Run(ctx, os.Args[0], []string{"-test.run=TestHelperProcessExitNonZero"}, nil)
+	if err != nil || len(out) != 0 {
+		t.Fatalf("empty non-zero exit should be a normal no-match result: out=%q err=%v", out, err)
+	}
+}
 
 // fakeRunner returns canned output and records how it was called.
 type fakeRunner struct {
@@ -265,6 +282,27 @@ func TestKatanaParsesURLsAndEndpoints(t *testing.T) {
 	}
 	if !rec.hasEntity(graph.TypeURL, "https://example.com/admin/login") || !rec.hasEntity(graph.TypeEndpoint, "/admin/login") {
 		t.Errorf("katana parse incomplete: entities=%+v", rec.entities)
+	}
+}
+
+func TestKatanaHeadlessRunsPerOriginAndParsesURLs(t *testing.T) {
+	r := &fakeRunner{out: []byte("http://example.com/app\nhttp://example.com/api/items\n")}
+	k := &KatanaHeadless{Runner: r}
+	s := &recSink{}
+	if err := k.Collect(context.Background(), graph.Entity{Type: graph.TypeURL, Key: "http://example.com/"}, s); err != nil {
+		t.Fatal(err)
+	}
+	if r.gotName != "katana" || !argvHas(r.gotArgs, "-hl", "-sc", "-nos") {
+		t.Errorf("headless katana args = %v", r.gotArgs)
+	}
+	if !s.hasEntity(graph.TypeURL, "http://example.com/api/items") || !s.hasEntity(graph.TypeEndpoint, "/api/items") {
+		t.Errorf("headless crawl parse incomplete: entities=%+v", s.entities)
+	}
+	if err := k.Collect(context.Background(), graph.Entity{Type: graph.TypeURL, Key: "http://example.com/other"}, s); err != nil {
+		t.Fatal(err)
+	}
+	if r.calls != 1 {
+		t.Errorf("headless katana should run once per origin, calls=%d", r.calls)
 	}
 }
 

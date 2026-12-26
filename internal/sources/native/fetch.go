@@ -48,7 +48,13 @@ type authTransport struct {
 }
 
 func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if env := sources.EnvFromContext(req.Context()); env.Auth != nil {
+	env := sources.EnvFromContext(req.Context())
+	if env.Throttle != nil {
+		if err := env.Throttle.Wait(req.Context()); err != nil {
+			return nil, err
+		}
+	}
+	if env.Auth != nil {
 		clone := req.Clone(req.Context())
 		env.Auth.Apply(clone)
 		req = clone
@@ -57,7 +63,19 @@ func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	return base.RoundTrip(req)
+	start := time.Now()
+	resp, err := base.RoundTrip(req)
+	rtt := time.Since(start)
+	if env.Throttle != nil && err == nil {
+		env.Throttle.Observe(resp.StatusCode, rtt)
+	}
+	if err == nil && resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && env.Auth != nil {
+		// A rejected session likely expired; refresh in the background path so
+		// subsequent requests carry new credentials. The current response is
+		// returned as-is and the next call benefits from the new headers.
+		env.Auth.Refresh()
+	}
+	return resp, err
 }
 
 // matchesPlatformSuffix reports whether target belongs to a platform named by suffix.

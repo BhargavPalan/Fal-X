@@ -57,6 +57,17 @@ type Stats struct {
 	Produced   int // distinct new entities enqueued
 	BudgetUsed int
 	Errors     int // source failures (not fatal)
+	// Coverage counters explain what did not run: sources skipped because their
+	// tool/key was unavailable, because the mode disallowed them, or because the
+	// depth, budget or scope brake stopped them.
+	SkippedUnavailable int
+	SkippedMode        int
+	SkippedScope       int
+	SkippedDepth       int
+	SkippedFanout      int
+	BudgetCut          int
+	// SourceRuns counts successful or attempted collects by source name.
+	SourceRuns map[string]int
 }
 
 // Engine runs the recursive scheduler.
@@ -237,6 +248,7 @@ func (e *Engine) Run(ctx context.Context, seeds []graph.Seed) (Stats, error) {
 		statsMu.Lock()
 		defer statsMu.Unlock()
 		if e.Brake.Budget > 0 && stats.BudgetUsed+cost > e.Brake.Budget {
+			stats.BudgetCut++
 			budgetWarnOnce.Do(func() {
 				logging.Info("engine: budget of %d units spent, skipping further sources", e.Brake.Budget)
 			})
@@ -273,12 +285,15 @@ func (e *Engine) Run(ctx context.Context, seeds []graph.Seed) (Stats, error) {
 		for _, src := range e.Reg.For(j.t) {
 			c := src.Capability()
 			if e.PassiveOnly && !c.Passive {
+				update(func(s *Stats) { s.SkippedMode++ })
 				continue
 			}
 			if c.Heavy && !e.Full {
+				update(func(s *Stats) { s.SkippedMode++ })
 				continue // heavy sources run only in full mode
 			}
 			if !src.Available(e.Env) {
+				update(func(s *Stats) { s.SkippedUnavailable++ })
 				continue
 			}
 			out = append(out, task{entity: j, src: src, cap: c})
@@ -339,6 +354,12 @@ func (e *Engine) Run(ctx context.Context, seeds []graph.Seed) (Stats, error) {
 			}
 			buf = NewBuffer()
 			buf.Entity(j.t, j.key, j.key) // the input, so facts can attach to it
+			update(func(s *Stats) {
+				if s.SourceRuns == nil {
+					s.SourceRuns = map[string]int{}
+				}
+				s.SourceRuns[c.Name]++
+			})
 			if err := t.src.Collect(runCtx, graph.Entity{Type: j.t, Key: j.key, SeedDistance: j.depth}, buf); err != nil {
 				releaseBudget(cost)
 				update(func(s *Stats) { s.Errors++ })
@@ -373,10 +394,12 @@ func (e *Engine) Run(ctx context.Context, seeds []graph.Seed) (Stats, error) {
 		fan := 0
 		for _, p := range produced {
 			if e.Brake.MaxFanout > 0 && fan >= e.Brake.MaxFanout {
+				update(func(s *Stats) { s.SkippedFanout++ })
 				break
 			}
 			ck, _ := graph.Canonicalize(p.Type, p.Key)
 			if e.Scope != nil && networkIdentity(p.Type) && !e.Scope.Allows(p.Type, ck) {
+				update(func(s *Stats) { s.SkippedScope++ })
 				continue
 			}
 			vk := visitKey(p.Type, ck)
@@ -385,6 +408,7 @@ func (e *Engine) Run(ctx context.Context, seeds []graph.Seed) (Stats, error) {
 			}
 			nd := j.depth + 1
 			if e.Brake.MaxDepth > 0 && nd > e.Brake.MaxDepth {
+				update(func(s *Stats) { s.SkippedDepth++ })
 				continue
 			}
 			sch.visited[vk] = true

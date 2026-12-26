@@ -41,6 +41,7 @@ func TestValidRelationship(t *testing.T) {
 		{RelResolvesTo, TypeIP, TypeHost, false}, // wrong direction
 		{RelSubdomainOf, TypeHost, TypeDomain, true},
 		{RelPresentsCert, TypeService, TypeCertificate, true},
+		{RelPresentsCert, TypeIP, TypeCertificate, true},
 		{RelPresentsCert, TypeHost, TypeIP, false},      // not a listed pair
 		{RelSiblingOf, TypeHost, TypeCertificate, true}, // sibling connects anything
 		{RelSiblingOf, TypeIP, TypeURL, true},

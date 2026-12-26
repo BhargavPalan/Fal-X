@@ -62,3 +62,21 @@ func TestScopeSeedsDropsOutOfScopeAndRefusesEmpty(t *testing.T) {
 		t.Errorf("all-out-of-scope seeds should be refused, got %v", err)
 	}
 }
+
+func TestDeriveTargetScopeCoversTargetWithoutExplicitFlag(t *testing.T) {
+	p, err := deriveTargetScope([]graph.Seed{
+		{Type: graph.TypeURL, Key: "http://app.example.test:8080/login"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"http://app.example.test:8080/login", "http://sub.app.example.test/", "http://elsewhere.test/"} {
+		want := key != "http://elsewhere.test/"
+		if got := p.Allows(graph.TypeURL, key); got != want {
+			t.Errorf("allows(%q) = %v, want %v", key, got, want)
+		}
+	}
+	if _, err := deriveTargetScope([]graph.Seed{{Type: graph.TypeASN, Key: "AS64512"}}); err == nil {
+		t.Error("ASN-only target should still need an explicit scope")
+	}
+}

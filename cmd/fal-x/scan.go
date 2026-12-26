@@ -25,7 +25,8 @@ func runScan(ctx context.Context, args []string) error {
 	fs := flagSet("scan")
 	dsn := fs.String("dsn", "", "Postgres connection string (default $FALX_DSN)")
 	org := fs.String("org", "", "organization slug (default $FALX_ORG, then \"default\")")
-	mode := fs.String("mode", "active", "passive (no packets to the target), active, or full")
+	outputRoot := fs.String("output", "output", "root directory for the structured run output")
+	mode := fs.String("mode", "full", "passive (no packets to the target), active, or full (default)")
 	depth := fs.Int("depth", 2, "how many hops from a seed the engine may follow (0 = unbounded)")
 	budget := fs.Int("budget", 2000, "total source-call budget (0 = unbounded)")
 	fanout := fs.Int("max-fanout", 1000, "cap on new entities enqueued per source call (0 = unbounded)")
@@ -83,7 +84,11 @@ func runScan(ctx context.Context, args []string) error {
 		return err
 	}
 	if *mode == "full" && policy.Empty() {
-		return logging.Usagef("full mode runs active vulnerability checks; pass --scope <domain|cidr> or --scope-file")
+		policy, err = deriveTargetScope(seeds)
+		if err != nil {
+			return err
+		}
+		logging.Info("scope: using target(s) as scope; pass --scope to override")
 	}
 	if seeds, err = scopeSeeds(policy, seeds); err != nil {
 		return err
@@ -122,11 +127,13 @@ func runScan(ctx context.Context, args []string) error {
 		return err
 	}
 	env.Auth = authCfg
+	env.Throttle = sources.NewThrottle()
 	env.ToolTimeout = *toolTimeout
 	env.NucleiSeverity = *nucleiSeverity
 	env.NucleiTags = *nucleiTags
 	env.NucleiTemplates = nucleiTemplates
 
+	started := time.Now()
 	logging.Info("scan starting: %d seed(s), mode %s", len(seeds), *mode)
 	stats, err := recon.Run(ctx, scoped, id, recon.Options{
 		Seeds:       seeds,
@@ -148,6 +155,30 @@ func runScan(ctx context.Context, args []string) error {
 		return err
 	}
 	runMatchPass(ctx, scoped, id)
+
+	scopeText := strings.Join(scopeValues, ",")
+	if scopeText == "" {
+		scopeText = *scopeFile
+	}
+	target := fs.Arg(0)
+	dir, outErr := writeRunOutput(ctx, scoped, runOutputMeta{
+		OutputRoot:  *outputRoot,
+		Target:      target,
+		Label:       sanitiseLabel(target),
+		Started:     started,
+		Ended:       time.Now(),
+		Mode:        *mode,
+		Org:         orgSlug(*org),
+		Scope:       scopeText,
+		Seeds:       seeds,
+		Stats:       stats,
+		BudgetLimit: *budget,
+	})
+	if outErr != nil {
+		logging.Warn("output: %v", outErr)
+	} else {
+		logging.Ok("wrote run directory %s", dir)
+	}
 	return nil
 }
 

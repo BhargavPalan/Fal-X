@@ -13,6 +13,7 @@ package pdtools
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -66,8 +67,14 @@ func (r execRunner) Run(ctx context.Context, name string, args []string, stdin [
 	cmd.Stderr = io.Discard
 	err := cmd.Run()
 	// A tool that exits non-zero but produced output (nuclei finds nothing, httpx
-	// probes a dead host) is not a hard error; the parsed output decides.
+	// probes a dead host) is not a hard error; the parsed output decides. A
+	// scanner may also exit non-zero with no output to mean "no matches", which
+	// is a normal result rather than a failed source.
 	if err != nil && out.Len() == 0 {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && ctx.Err() == nil {
+			return nil, nil
+		}
 		return nil, fmt.Errorf("pdtools: run %s: %w", name, err)
 	}
 	return out.Bytes(), nil
