@@ -97,7 +97,15 @@ func (d *DirBust) Collect(ctx context.Context, in graph.Entity, sink sources.Sin
 			body []byte
 		}
 		var bases []discoveredBase
-		for _, p := range dirBustPaths {
+		paths := dirBustPaths
+		if extra := sources.EnvFromContext(ctx).DirWordlist; len(extra) > 0 {
+			paths = append(append([]string{}, dirBustPaths...), extra...)
+		}
+		for _, p := range paths {
+			p = strings.TrimPrefix(strings.TrimSpace(p), "/")
+			if p == "" {
+				continue
+			}
 			u := base + "/" + p
 			status, body, ok := d.get(ctx, u)
 			if !ok || status == 0 || status == http.StatusNotFound || status == http.StatusMethodNotAllowed {

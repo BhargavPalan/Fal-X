@@ -115,7 +115,11 @@ func (p *ParamFuzz) Collect(ctx context.Context, in graph.Entity, sink sources.S
 	}
 	stable := status1 == status2 && bytes.Equal(base1, base2)
 	found := 0
-	for _, name := range paramWordlist {
+	wordlist := paramWordlist
+	if extra := sources.EnvFromContext(ctx).ParamWordlist; len(extra) > 0 {
+		wordlist = append(append([]string{}, paramWordlist...), extra...)
+	}
+	for _, name := range wordlist {
 		if found >= paramFuzzMaxFindings {
 			break
 		}

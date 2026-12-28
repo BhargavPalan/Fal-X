@@ -136,13 +136,3 @@ func schemaDrift(ctx context.Context, db *store.DB) (bool, error) {
 	}
 	return false, nil
 }
-
-// notBuilt reports a subcommand that is part of the CLI surface but is not
-// available yet. A command that accepts flags and does nothing is worse than one
-// that says so, and the message names the command only.
-func notBuilt(cmd string) error {
-	return logging.Usagef("%s is not available yet", cmd)
-}
-
-func runExploit(_ context.Context, _ []string) error { return notBuilt("exploit") }
-func runSession(_ context.Context, _ []string) error { return notBuilt("session") }

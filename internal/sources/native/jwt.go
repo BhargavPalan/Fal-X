@@ -82,9 +82,23 @@ func (w *WebVuln) analyzeJWTs(ctx context.Context, body []byte, sink sources.Sin
 // reportJWT checks offline properties only: alg:none, weak HMAC secrets and
 // expiry metadata.
 func reportJWT(token string, sink sources.Sink, self graph.Ref) {
-	_, payload, alg, ok := decodeJWT(token)
+	header, payload, alg, ok := decodeJWT(token)
 	if !ok {
 		return
+	}
+	if header != nil {
+		if _, hasJKU := header["jku"]; hasJKU {
+			recordWebFinding(sink, self, "medium jwt-external-key-url", "jwt_issue",
+				"JWT header contains jku (remote key URL), which can allow attacker-controlled key injection if trusted", "", 0.75)
+		}
+		if _, hasX5U := header["x5u"]; hasX5U {
+			recordWebFinding(sink, self, "medium jwt-external-key-url", "jwt_issue",
+				"JWT header contains x5u (remote certificate URL), which can allow attacker-controlled key injection if trusted", "", 0.75)
+		}
+		if exp, hasExp := jwtExp(payload); hasExp && exp > time.Now().Add(365*24*time.Hour).Unix() {
+			recordWebFinding(sink, self, "low jwt-long-expiry", "jwt_issue",
+				"decoded JWT expiry is more than one year in the future", "", 0.7)
+		}
 	}
 	if strings.EqualFold(alg, "none") {
 		recordWebFinding(sink, self, "high jwt-alg-none", "jwt_alg_none",

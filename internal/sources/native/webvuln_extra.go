@@ -3,6 +3,7 @@ package native
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -30,6 +31,13 @@ func recordWebFinding(sink sources.Sink, target graph.Ref, finding, exposure, ev
 	}
 	if repro != "" {
 		sink.Fact(target, "reproduction", finding+" | "+repro, confidence)
+	}
+	raw, err := json.Marshal(map[string]string{
+		"finding": finding, "exposure": exposure, "evidence": evidence,
+		"reproduction": repro, "recorded_at": time.Now().UTC().Format(time.RFC3339),
+	})
+	if err == nil {
+		sink.Fact(target, "evidence_json", string(raw), confidence)
 	}
 }
 
@@ -143,6 +151,20 @@ func (w *WebVuln) probeBlindCommand(ctx context.Context, sink sources.Sink, self
 	return false
 }
 
+func headerReflectionEvidence(header, nonce, where string, hdr http.Header) string {
+	cache := hdr.Get("X-Cache")
+	if cache == "" {
+		cache = hdr.Get("CF-Cache-Status")
+	}
+	if cache == "" {
+		cache = hdr.Get("Cache-Control")
+	}
+	if cache == "" {
+		cache = hdr.Get("Age")
+	}
+	return "header " + header + ": " + nonce + " was reflected in the " + where + " and the response is cacheable (" + cache + ")"
+}
+
 // checkXXE posts XML containing an external entity to XML-like endpoints and
 // confirms out-of-band entity resolution with the callback listener.
 func (w *WebVuln) checkXXE(ctx context.Context, u *url.URL, baseBody []byte, sink sources.Sink, self graph.Ref) bool {
@@ -224,6 +246,117 @@ func (w *WebVuln) postRaw(ctx context.Context, rawURL, contentType string, body 
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxVulnBody))
 	return respBody, resp.StatusCode, strings.ToLower(resp.Header.Get("Content-Type")), resp.Header, true
+}
+
+var (
+	rfiParams    = map[string]bool{"file": true, "filename": true, "page": true, "include": true, "template": true, "load": true, "doc": true, "document": true, "download": true, "path": true}
+	ldapErrSigs  = []string{"ldapexception", "javax.naming", "invalid dn", "ldap: error", "ldap_search", "ldap_bind", "namingexception"}
+	xpathErrSigs = []string{"xpathexception", "xpath syntax error", "system.xml.xpath", "invalid xpath", "xpath expression", "msxml2.domdocument"}
+	deserMarkers = []struct{ name, marker string }{
+		{"java-serialized", "rO0AB"},
+		{"java-serialized-hex", "aced0005"},
+		{"ruby-yaml", "--- !ruby/object"},
+		{"dotnet-binaryformatter", "AAEAAAD/////"},
+	}
+)
+
+// checkRFI proves remote file inclusion with the callback listener when a
+// file/page/include-style parameter causes the server to fetch an attacker URL.
+func (w *WebVuln) checkRFI(ctx context.Context, u *url.URL, name string, sink sources.Sink, self graph.Ref) bool {
+	callback, wait, cleanup, ok := startSSRFProbe(u.String())
+	if !ok {
+		return false
+	}
+	defer cleanup()
+	probeURL := withParam(u, name, callback)
+	_, status, _, ok := w.get(ctx, probeURL)
+	if !ok || status == 0 || status >= 500 {
+		return false
+	}
+	if !wait(ctx) {
+		return false
+	}
+	recordWebFinding(sink, self, "high rfi "+name, "rfi",
+		"GET "+probeURL+" caused the server to fetch "+callback,
+		"curl -sSk '"+probeURL+"'", 0.85)
+	return true
+}
+
+// checkLDAPXPath sends LDAP and XPath metacharacter payloads and reports only
+// when the response contains a database/parser error specific to that language.
+func (w *WebVuln) checkLDAPXPath(ctx context.Context, u *url.URL, name string, sink sources.Sink, self graph.Ref) bool {
+	payloads := []string{"*)(uid=*))(|(uid=*", "falx' or '1'='1"}
+	for _, payload := range payloads {
+		probeURL := withParam(u, name, payload)
+		body, status, _, ok := w.get(ctx, probeURL)
+		if !ok || status == 0 {
+			continue
+		}
+		lower := strings.ToLower(string(body))
+		for _, sig := range ldapErrSigs {
+			if strings.Contains(lower, sig) {
+				recordWebFinding(sink, self, "high ldap-injection "+name, "ldap_injection",
+					"payload "+payload+" produced LDAP error signature "+strconvQuote(sig),
+					"curl -sSk '"+probeURL+"'", 0.85)
+				return true
+			}
+		}
+		for _, sig := range xpathErrSigs {
+			if strings.Contains(lower, sig) {
+				recordWebFinding(sink, self, "high xpath-injection "+name, "xpath_injection",
+					"payload "+payload+" produced XPath error signature "+strconvQuote(sig),
+					"curl -sSk '"+probeURL+"'", 0.85)
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// checkDeserializationMarkers reports serialized object markers found in a
+// response body (passive, no extra request).
+func (w *WebVuln) checkDeserializationMarkers(key string, body []byte, sink sources.Sink, self graph.Ref) {
+	if !w.extraOnce("deser:" + key) {
+		return
+	}
+	text := string(body)
+	for _, m := range deserMarkers {
+		if strings.Contains(text, m.marker) {
+			recordWebFinding(sink, self, "medium insecure-deserialization "+m.name, "deserialization_like",
+				"response contains the "+m.name+" serialized object marker "+m.marker,
+				"curl -sSk '"+key+"'", 0.7)
+			return
+		}
+	}
+}
+
+// checkExcessiveDataExposure reports sensitive JSON fields returned by an API
+// endpoint, such as password hashes, secrets or card data.
+func (w *WebVuln) checkExcessiveDataExposure(rawURL, baseType string, baseBody []byte, baseStatus int, sink sources.Sink, self graph.Ref) {
+	if baseStatus < 200 || baseStatus >= 300 {
+		return
+	}
+	trimmed := strings.TrimSpace(string(baseBody))
+	isJSON := strings.Contains(baseType, "json") || strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")
+	if !isJSON {
+		return
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || jsonAuthPathRe.MatchString(u.Path) || authPagePathRe.MatchString(u.Path) {
+		return
+	}
+	if !w.extraOnce("pii:" + rawURL) {
+		return
+	}
+	lower := strings.ToLower(trimmed)
+	for _, key := range []string{"password_hash", "passwordhash", "private_key", "ssn", "credit_card", "card_number", "cvv", "api_key", "secret"} {
+		if strings.Contains(lower, `"`+key+`"`) {
+			recordWebFinding(sink, self, "medium sensitive-data-exposure "+key, "sensitive_data_exposure",
+				"JSON response exposes field "+key,
+				"curl -sSk '"+rawURL+"'", 0.75)
+			return
+		}
+	}
 }
 
 type loginFormSpec struct {
@@ -641,6 +774,10 @@ func (w *WebVuln) checkHostHeaderInjection(ctx context.Context, u *url.URL, sink
 		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxVulnBody))
 		loc := resp.Header.Get("Location")
+		cacheable := strings.Contains(strings.ToLower(resp.Header.Get("Cache-Control")), "public") ||
+			strings.Contains(strings.ToLower(resp.Header.Get("Cache-Control")), "max-age") ||
+			strings.TrimSpace(resp.Header.Get("X-Cache")) != "" || strings.TrimSpace(resp.Header.Get("CF-Cache-Status")) != "" ||
+			strings.TrimSpace(resp.Header.Get("Age")) != "" || strings.TrimSpace(resp.Header.Get("X-Varnish")) != ""
 		_ = resp.Body.Close()
 		if strings.Contains(string(body), nonce) || strings.Contains(loc, nonce) {
 			where := "response body"
@@ -650,6 +787,11 @@ func (w *WebVuln) checkHostHeaderInjection(ctx context.Context, u *url.URL, sink
 			recordWebFinding(sink, self, "medium host-header-injection "+mode.name, "host_header_injection",
 				"header "+mode.name+": "+nonce+" was reflected in the "+where,
 				mode.curl, 0.8)
+			if cacheable {
+				recordWebFinding(sink, self, "medium web-cache-poisoning "+mode.name, "cache_poisoning",
+					headerReflectionEvidence(mode.name, nonce, where, resp.Header),
+					mode.curl, 0.8)
+			}
 			return
 		}
 	}

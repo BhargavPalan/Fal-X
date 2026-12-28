@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/BhargavPalan/Fal-X/internal/config"
+	"github.com/BhargavPalan/Fal-X/internal/findings"
 	"github.com/BhargavPalan/Fal-X/internal/logging"
 )
 
@@ -95,25 +97,46 @@ func newAPIHandler(load reportLoader, version string) http.Handler {
 			return
 		}
 
-		switch r.URL.Path {
-		case "/healthz":
+		switch {
+		case r.URL.Path == "/healthz":
 			writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": version})
-		case "/api/v1/report", "/api/v1/findings", "/api/v1/assets":
+		case r.URL.Path == "/api/v1/report" || r.URL.Path == "/api/v1/findings" ||
+			r.URL.Path == "/api/v1/assets" || r.URL.Path == "/api/v1/findings/detailed" ||
+			r.URL.Path == "/api/v1/chains" || r.URL.Path == "/api/v1/stats" ||
+			strings.HasPrefix(r.URL.Path, "/api/v1/findings/"):
 			rep, err := load(r.Context())
 			if err != nil {
 				logging.Warn("serve: load report: %v", err)
 				writeAPIError(w, http.StatusInternalServerError, "could not load report")
 				return
 			}
-			switch r.URL.Path {
-			case "/api/v1/report":
+			switch {
+			case r.URL.Path == "/api/v1/report":
 				writeJSON(w, http.StatusOK, newJSONReport(rep))
-			case "/api/v1/findings":
+			case r.URL.Path == "/api/v1/findings":
 				items := rep.Findings
 				if items == nil {
 					items = []rankedItem{}
 				}
 				writeJSON(w, http.StatusOK, items)
+			case r.URL.Path == "/api/v1/findings/detailed":
+				writeJSON(w, http.StatusOK, filterDetailedFindings(rep.Detailed, r))
+			case r.URL.Path == "/api/v1/chains":
+				chains := rep.Chains
+				if chains == nil {
+					chains = []findings.Chain{}
+				}
+				writeJSON(w, http.StatusOK, chains)
+			case r.URL.Path == "/api/v1/stats":
+				writeJSON(w, http.StatusOK, findings.ComputeStats(rep.Detailed, rep.Chains))
+			case strings.HasPrefix(r.URL.Path, "/api/v1/findings/"):
+				ref := strings.TrimPrefix(r.URL.Path, "/api/v1/findings/")
+				f, ok := lookupDetailed(rep.Detailed, ref)
+				if !ok {
+					writeAPIError(w, http.StatusNotFound, "finding not found")
+					return
+				}
+				writeJSON(w, http.StatusOK, f)
 			default:
 				assets := rep.Assets
 				if assets == nil {
@@ -125,6 +148,38 @@ func newAPIHandler(load reportLoader, version string) http.Handler {
 			writeAPIError(w, http.StatusNotFound, "not found")
 		}
 	})
+}
+
+func filterDetailedFindings(all []findings.Finding, r *http.Request) []findings.Finding {
+	q := r.URL.Query()
+	filter := findings.Filter{
+		Status: q.Get("status"), Severity: q.Get("severity"), Class: q.Get("class"),
+		Asset: q.Get("asset"), Assignee: q.Get("assignee"), Source: q.Get("source"),
+		Query: q.Get("q"), OpenOnly: q.Get("open") == "1" || q.Get("open") == "true",
+	}
+	out := make([]findings.Finding, 0, len(all))
+	for _, f := range all {
+		if filter.Match(f) {
+			if c := q.Get("confidence"); c != "" && !strings.EqualFold(f.Confidence, c) {
+				continue
+			}
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func lookupDetailed(all []findings.Finding, ref string) (findings.Finding, bool) {
+	var matches []findings.Finding
+	for _, f := range all {
+		if f.Fingerprint == ref || strings.HasPrefix(f.Fingerprint, ref) {
+			matches = append(matches, f)
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0], true
+	}
+	return findings.Finding{}, false
 }
 
 func writeAPIError(w http.ResponseWriter, status int, message string) {

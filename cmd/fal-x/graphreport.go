@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BhargavPalan/Fal-X/internal/findings"
 	"github.com/BhargavPalan/Fal-X/internal/graph"
 	"github.com/BhargavPalan/Fal-X/internal/prioritize"
 	"github.com/BhargavPalan/Fal-X/internal/store"
@@ -36,6 +37,10 @@ type graphReport struct {
 	Counts    map[string]int
 	Assets    []reportAsset
 	Findings  []rankedItem
+	// Detailed holds the normalized finding model for the extended API and
+	// exports; Chains holds correlated attack chains derived from it.
+	Detailed []findings.Finding
+	Chains   []findings.Chain
 }
 
 // loadGraphReport reads the entity graph and ranked findings as one snapshot.
@@ -55,7 +60,13 @@ func loadGraphReport(ctx context.Context, db *store.DB, now time.Time) (*graphRe
 		if err != nil {
 			return err
 		}
+		detailed, err := findings.List(ctx, tx)
+		if err != nil {
+			return err
+		}
 		rep = newGraphReport(counts, inv, ranked, now)
+		rep.Detailed = detailed
+		rep.Chains = findings.BuildChains(detailed)
 		return nil
 	})
 	if err != nil {

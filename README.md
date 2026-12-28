@@ -279,6 +279,94 @@ template id, matcher, severity, name, description, tags, references, CVE/CWE ids
 CVSS and EPSS scores, template path and extracted results so template metadata is
 queryable in the graph like any other entity.
 
+## Finding model, triage, chains and exports
+
+Every stored finding is normalized with a stable fingerprint, severity,
+confidence (`confirmed`, `likely`, `heuristic`), class, CWE, OWASP Top 10
+category, estimated CVSS where no intel score applies, impact, remediation,
+references, evidence, stored reproduction and structured raw evidence records.
+Native active checks emit `evidence_json` alongside the human evidence and curl
+reproduction. Findings retain first/last seen timestamps and verification facts.
+
+Triage lifecycle state lives in `finding_triage` (created by migration `0013`):
+statuses are `open`, `confirmed`, `false-positive`, `accepted-risk`, `fixed` and
+`regressed`, with assignee, notes, due date and suppression. `fal-x findings`
+provides `list`, `show`, `triage`, `chains` and `export`; operator decisions are
+never overwritten by verification. `fal-x verify` re-checks exposures and
+takeovers as before, and also replays stored curl reproductions for active
+classes (XSS, SSTI, traversal, open redirect, CRLF, host header, SQLi, login
+bypasses, auth bypass, IDOR, JWT and exposed backups) with a class-specific
+predicate. Confirmed findings become `confirmed`, a fixed finding that
+reconfirms becomes `regressed`, and refuted active findings become `fixed`.
+
+Attack chains correlate findings on the same host into evidence-backed paths
+such as default credentials plus an exposed admin surface, authentication bypass
+plus IDOR, exposed secrets plus an auth weakness, injection plus exposed secrets,
+SSRF plus an internal/admin surface, open redirect plus SSRF, XSS plus missing
+CSRF, source disclosure plus leaked secrets, and host-header injection plus open
+redirect. False-positive, suppressed, fixed and accepted-risk findings are
+excluded from chains.
+
+Exports support `md`, `html`, `json` and `csv`, plus optional remote ticket
+delivery: generic webhook (`--webhook`), GitHub Issues (`--github owner/repo`,
+`GITHUB_TOKEN`/`GH_TOKEN`, optional `FALX_GITHUB_API`) and Jira
+(`--jira PROJECT`, `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`).
+`--dry-run` prints remote targets without sending.
+
+After adding the finding schema (including exploit/session tables), run
+`fal-x migrate up` once on an existing database.
+
+### Gated exploit reproduction and sessions
+
+`fal-x exploit <fingerprint> --confirm <fingerprint>` replays a stored curl
+reproduction for one active finding only after explicit confirmation matching
+the fingerprint. It refuses dismissed, suppressed or non-replayable findings and
+records the raw request/response packet in a session (`exploit_attempt` /
+`scan_session` tables), updates the finding verification status, and stores an
+exploit evidence fact. `--session` attaches attempts to a named session;
+`fal-x session list`, `session show <id>` and `session export <id>` inspect or
+export attempts and raw evidence as JSON or Markdown.
+
+### Unauthenticated service/daemon checks
+
+`native/servicechecks` probes discovered TCP services for unauthenticated
+daemon exposures with protocol-specific confirmations: Redis (`PING`/`INFO`),
+Memcached stats, Docker API, Elasticsearch, Kubernetes API/kubelet, etcd,
+Consul, Nomad, Vault, RabbitMQ management, Jenkins Script Console, Prometheus,
+CouchDB and anonymous FTP. Each match records evidence and a reproduction
+command.
+
+### Custom checks, profiles, wordlists and proxy
+
+`--checks <file-or-dir>` (repeatable) loads custom YAML/JSON HTTP checks:
+request path (supports `{{BaseURL}}`, `{{Hostname}}`, `{{Host}}`, `{{Scheme}}`,
+`{{Path}}`), method, headers, body, and AND-combined matchers (`status`,
+`body_contains`, `body_regex`, `header_contains`, `header_regex`, each with
+`negative`). Checks run once per origin in scope, emit normalized findings and
+can carry CWE/OWASP/impact/remediation/references into the finding model.
+
+`--profile quick|standard|deep|stealth` sets bounded runtime presets;
+`--config <yaml>` supplies defaults (profile, mode, depth, budget, rate_limit,
+concurrency, proxy, checks, wordlist, param_wordlist) for flags not passed
+explicitly; `--wordlist` adds content-discovery paths; `--param-wordlist` adds
+parameter names for hidden-parameter discovery; `--proxy` sets an HTTP(S)/SOCKS
+proxy for target probes and shell-out tools. No extra flags are needed for the
+default full scan.
+
+### Additional web and API checks
+
+Full mode also checks PHP filter-wrapper LFI and callback-confirmed RFI,
+LDAP/XPath error signatures, serialized-object markers, excessive sensitive
+fields in JSON responses, host-header reflection combined with cacheability
+(web cache poisoning), WebSocket unauthenticated/cross-origin handshakes, and
+JWT `jku`/`x5u` remote key references. `--login-url-2` with
+`--login-user-2`/`--login-pass-2` (or `FALX_LOGIN_USER2`/`FALX_LOGIN_PASS2`)
+enables a second session for differential cross-user IDOR checks. Findings
+include `fal-x findings stats` dashboards and `fal-x findings evidence <ref>`
+(with raw exploit attempts); `GET /api/v1/stats` exposes the same counts.
+`monitor` also supports `--slack` and `--discord` chat webhook formats in
+addition to `--webhook`.
+
 ## Commands
 
 ```
@@ -290,9 +378,15 @@ fal-x scan <seed…> [--mode passive|active|full] [--depth N] [--budget N] [--or
 fal-x assets   list | show <key> | criticality <key> <0-100>
 fal-x match                      match the graph against the vulnerability data
 fal-x prioritize                 rank stored findings by urgency, showing why
+fal-x findings list | show <fp> | triage <fp> | chains | export | stats | evidence <fp>
+              normalized findings, triage lifecycle, chains, stats, evidence and exports
+fal-x exploit  <fingerprint> --confirm <fingerprint> [--session id]
+              gated read-only reproduction with raw request/response evidence
+fal-x session  list | show <id> | export <id>
+              exploit/evidence sessions
 fal-x diff     [--since 24h|<RFC3339>]   new / gone / changed assets since a point
 fal-x monitor  <seed…> [--interval 6h] [--webhook url]   re-scan on a schedule and alert
-fal-x verify                     re-check reported exposures against the live target
+fal-x verify                     re-check exposures and replay active findings against the live target
 fal-x paths    [--explain] [--chokes] | blast <key>   attack paths and choke points
 fal-x report   [--format md|json|sarif]  render the findings
 fal-x serve    [--addr 127.0.0.1:8080] [--org slug]  read-only HTTP API
@@ -303,7 +397,10 @@ fal-x version
 
 `fal-x serve` exposes the graph and ranked findings over a read-only HTTP API
 for one organization: `GET /healthz`, `GET /api/v1/report`, `GET
-/api/v1/findings` and `GET /api/v1/assets`. It has no authentication and binds
+/api/v1/findings`, `GET /api/v1/findings/detailed` (normalized findings with
+optional `status`, `severity`, `class`, `asset`, `assignee`, `source`,
+`confidence`, `q` and `open` query filters), `GET /api/v1/findings/<fingerprint>`,
+`GET /api/v1/chains` and `GET /api/v1/assets`. It has no authentication and binds
 to localhost by default; put it behind an authenticating proxy before exposing
 it beyond the local machine.
 

@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -48,6 +49,29 @@ func (c *httpChecker) Get(ctx context.Context, rawURL string) ([]byte, int, bool
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxVerifyBody))
 	return body, resp.StatusCode, true
+}
+
+// Request performs a bounded read-only replay request with explicit method,
+// headers and body, returning the response headers as well as the body/status.
+func (c *httpChecker) Request(ctx context.Context, method, rawURL string, headers map[string]string, body []byte) ([]byte, int, http.Header, bool) {
+	if method == "" {
+		method = http.MethodGet
+	}
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, bytes.NewReader(body))
+	if err != nil {
+		return nil, 0, nil, false
+	}
+	req.Header.Set("User-Agent", "fal-x")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, 0, nil, false
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, maxVerifyBody))
+	return b, resp.StatusCode, resp.Header, true
 }
 
 // Resolves reports whether a host name resolves, treating a clean NXDOMAIN as a

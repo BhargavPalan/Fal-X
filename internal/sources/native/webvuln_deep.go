@@ -272,6 +272,54 @@ func authConfigured(ctx context.Context) bool {
 	return env.Auth != nil && len(env.Auth.Headers) > 0
 }
 
+func auth2Configured(ctx context.Context) bool {
+	env := sources.EnvFromContext(ctx)
+	return env.Auth2 != nil && len(env.Auth2.Headers) > 0
+}
+
+// getWithAuth2 sends a request as the second user so object-level
+// authorization can be compared across two sessions.
+func (w *WebVuln) getWithAuth2(ctx context.Context, rawURL string) ([]byte, int, string, bool) {
+	env := sources.EnvFromContext(ctx)
+	env.Auth = env.Auth2
+	ctx2 := sources.WithEnv(ctx, env)
+	return w.get(ctx2, rawURL)
+}
+
+// checkCrossUserIDOR confirms an IDOR when a second user's session receives the
+// same object content from a URL originally loaded by the first user.
+func (w *WebVuln) checkCrossUserIDOR(ctx context.Context, u *url.URL, baseBody []byte, baseStatus int, sink sources.Sink, self graph.Ref) bool {
+	if !auth2Configured(ctx) || baseStatus < 200 || baseStatus >= 300 {
+		return false
+	}
+	if !sensitivePageRe.MatchString(u.Path) && !idorPathRe.MatchString(u.Path) {
+		hasIDParam := false
+		for name := range u.Query() {
+			if idorParamRe.MatchString(name) {
+				hasIDParam = true
+				break
+			}
+		}
+		if !hasIDParam {
+			return false
+		}
+	}
+	if !w.extraOnce("cross-idor:" + u.String()) {
+		return false
+	}
+	body, status, _, ok := w.getWithAuth2(ctx, u.String())
+	if !ok || status < 200 || status >= 300 || len(bytes.TrimSpace(body)) < 20 || looksLikeAuthGate(body) {
+		return false
+	}
+	if !similarBodies(baseBody, body) {
+		return false
+	}
+	recordWebFinding(sink, self, "high idor-cross-user "+u.Path, "idor",
+		"a second user's session received the same object content from "+u.String(),
+		"curl -sSk '<second-user-session>' '"+u.String()+"'", 0.9)
+	return true
+}
+
 // getWithoutAuth sends a request with no run environment on its context, so the
 // auth transport adds no session cookie or Authorization header.
 func (w *WebVuln) getWithoutAuth(rawURL string) ([]byte, int, string, bool) {
@@ -318,7 +366,13 @@ func (w *WebVuln) checkAuthBypass(ctx context.Context, u *url.URL, baseBody []by
 // (for example /users/v1/1 -> /users/v1/2) and reports when another object is
 // served with different content.
 func (w *WebVuln) checkIDOR(ctx context.Context, u *url.URL, baseBody []byte, baseStatus int, sink sources.Sink, self graph.Ref) bool {
-	if !authConfigured(ctx) || baseStatus < 200 || baseStatus >= 300 || len(bytes.TrimSpace(baseBody)) < 20 || !idorPathRe.MatchString(u.Path) {
+	if baseStatus < 200 || baseStatus >= 300 || len(bytes.TrimSpace(baseBody)) < 20 || !idorPathRe.MatchString(u.Path) {
+		return false
+	}
+	if w.checkCrossUserIDOR(ctx, u, baseBody, baseStatus, sink, self) {
+		return true
+	}
+	if !authConfigured(ctx) {
 		return false
 	}
 	matches := numericPathRe.FindAllStringSubmatchIndex(u.Path, -1)
@@ -357,7 +411,13 @@ func (w *WebVuln) checkIDOR(ctx context.Context, u *url.URL, baseBody []byte, ba
 // example ?id=1 -> ?id=2) under a configured session and reports when another
 // object's body is served.
 func (w *WebVuln) checkIDORQuery(ctx context.Context, u *url.URL, name string, baseBody []byte, baseStatus int, sink sources.Sink, self graph.Ref) bool {
-	if !authConfigured(ctx) || baseStatus < 200 || baseStatus >= 300 || len(bytes.TrimSpace(baseBody)) < 20 || !idorParamRe.MatchString(name) {
+	if baseStatus < 200 || baseStatus >= 300 || len(bytes.TrimSpace(baseBody)) < 20 || !idorParamRe.MatchString(name) {
+		return false
+	}
+	if w.checkCrossUserIDOR(ctx, u, baseBody, baseStatus, sink, self) {
+		return true
+	}
+	if !authConfigured(ctx) {
 		return false
 	}
 	cur := strings.TrimSpace(u.Query().Get(name))

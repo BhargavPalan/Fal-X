@@ -72,18 +72,21 @@ func DefaultRegistry() *sources.Registry {
 	reg.Register(native.NewVhost())            // host -> virtual hosts served off DNS (heavy)
 
 	// URL-level analysis.
-	reg.Register(native.NewWebCrawl())   // url -> same-host links, scripts, forms and parameters
-	reg.Register(native.NewParamFuzz())  // url -> hidden query parameters discovered by response diffing (heavy)
-	reg.Register(native.NewWebVuln())    // url -> active XSS/SQLi/redirect/traversal/CSRF checks (heavy)
-	reg.Register(native.NewURLParams())  // url -> query parameters (inventory)
-	reg.Register(native.NewBypass403())  // url -> access-control bypass findings (heavy)
-	reg.Register(native.NewJSAnalysis()) // url -> JS endpoints, exposed source maps (heavy)
+	reg.Register(native.NewWebCrawl())     // url -> same-host links, scripts, forms and parameters
+	reg.Register(native.NewCustomChecks()) // url -> user-defined YAML/JSON HTTP checks (when --checks is set)
+	reg.Register(native.NewParamFuzz())    // url -> hidden query parameters discovered by response diffing (heavy)
+	reg.Register(native.NewWebVuln())      // url -> active XSS/SQLi/redirect/traversal/CSRF checks (heavy)
+	reg.Register(native.NewWebSockets())   // url -> WebSocket handshake auth/origin checks once per origin (heavy)
+	reg.Register(native.NewURLParams())    // url -> query parameters (inventory)
+	reg.Register(native.NewBypass403())    // url -> access-control bypass findings (heavy)
+	reg.Register(native.NewJSAnalysis())   // url -> JS endpoints, exposed source maps (heavy)
 
 	// IP enrichment.
-	reg.Register(native.NewASN())         // ip -> netblock, asn, operator (passive)
-	reg.Register(native.NewInternetDB())  // ip -> ports, hostnames, CPEs, known CVEs (passive)
-	reg.Register(native.NewPortScan())    // ip -> services (heavy, full mode only)
-	reg.Register(native.NewServiceHTTP()) // service ip:port -> HTTP(S) URL on non-standard ports
+	reg.Register(native.NewASN())           // ip -> netblock, asn, operator (passive)
+	reg.Register(native.NewInternetDB())    // ip -> ports, hostnames, CPEs, known CVEs (passive)
+	reg.Register(native.NewPortScan())      // ip -> services (heavy, full mode only)
+	reg.Register(native.NewServiceHTTP())   // service ip:port -> HTTP(S) URL on non-standard ports
+	reg.Register(native.NewServiceChecks()) // service -> exposed daemon checks (Redis, Docker, Kubernetes, etc.)
 
 	// Shell-out tools: used when installed, skipped otherwise.
 	reg.Register(pdtools.NewSubfinder())      // domain -> subdomains (aggregated passive)

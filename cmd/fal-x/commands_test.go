@@ -55,26 +55,27 @@ func TestVersionJSON(t *testing.T) {
 	}
 }
 
-// TestStubsSayOnlyThatTheyAreNotAvailable pins that a command that is not built says
-// so plainly and nothing more. An earlier message told users which internal
-// planning stage a feature belonged to, which is the project plan leaking into the
-// product. The words checked for below are the ones that gave it away.
-func TestStubsSayOnlyThatTheyAreNotAvailable(t *testing.T) {
-	for _, name := range []string{"exploit", "session"} {
-		err := runSubcommand(t, name, nil)
-		if exitCode(err) != logging.StatusUsage {
-			t.Errorf("%s: exit %d, want %d", name, exitCode(err), logging.StatusUsage)
-			continue
-		}
-		msg := err.Error()
-		if !strings.Contains(msg, name+" is not available yet") {
-			t.Errorf("%s: %q does not say the command is not available", name, msg)
-		}
-		for _, leak := range []string{"phase", "roadmap", "docs/", "lands in"} {
-			if strings.Contains(strings.ToLower(msg), leak) {
-				t.Errorf("%s: the message leaks internal planning (%q): %s", name, leak, msg)
-			}
-		}
+func TestExploitAndSessionCommandUsage(t *testing.T) {
+	t.Setenv("FALX_DSN", "")
+	t.Setenv("DATABASE_URL", "")
+	t.Setenv("PGDSN", "")
+	if err := runSubcommand(t, "exploit", nil); exitCode(err) != logging.StatusUsage {
+		t.Errorf("exploit without args exit = %d (%v)", exitCode(err), err)
+	}
+	if err := runSubcommand(t, "exploit", []string{"abc"}); exitCode(err) != logging.StatusUsage {
+		t.Errorf("exploit without --confirm exit = %d (%v)", exitCode(err), err)
+	}
+	if err := runSubcommand(t, "exploit", []string{"abc", "--confirm", "abc"}); exitCode(err) != logging.StatusUsage || !strings.Contains(err.Error(), "FALX_DSN") {
+		t.Errorf("exploit without DSN: exit %d (%v)", exitCode(err), err)
+	}
+	if err := runSubcommand(t, "session", []string{"bogus"}); exitCode(err) != logging.StatusUsage {
+		t.Errorf("unknown session action exit = %d (%v)", exitCode(err), err)
+	}
+	if err := runSubcommand(t, "session", []string{"show"}); exitCode(err) != logging.StatusUsage {
+		t.Errorf("session show without id exit = %d (%v)", exitCode(err), err)
+	}
+	if err := runSubcommand(t, "session", []string{"list"}); exitCode(err) != logging.StatusUsage || !strings.Contains(err.Error(), "FALX_DSN") {
+		t.Errorf("session list without DSN: exit %d (%v)", exitCode(err), err)
 	}
 }
 

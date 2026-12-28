@@ -311,6 +311,66 @@ func TestWebVulnUploadExecution(t *testing.T) {
 	}
 }
 
+func TestWebVulnExtraClasses(t *testing.T) {
+	var rfiHits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ldap":
+			if strings.Contains(r.URL.Query().Get("q"), "*)(uid=*") {
+				http.Error(w, "javax.naming.NamingException: invalid DN syntax", http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write([]byte("ok"))
+		case "/serialized":
+			_, _ = w.Write([]byte("data=rO0ABXNyABFqYXZhLnV0aWwuSGFzaE1hcA=="))
+		case "/api/profile":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":1,"name":"Alice","password_hash":"abc","email":"a@example.test"}`))
+		case "/view":
+			if page := r.URL.Query().Get("page"); strings.HasPrefix(page, "http") {
+				if resp, err := http.Get(page); err == nil { //nolint:gosec // test fixture simulates remote file inclusion
+					_, _ = io.Copy(w, resp.Body)
+					_ = resp.Body.Close()
+					return
+				}
+			}
+			_, _ = w.Write([]byte("page content"))
+		case "/cache":
+			w.Header().Set("Cache-Control", "public, max-age=60")
+			_, _ = w.Write([]byte("<html><body>host: " + r.Header.Get("X-Forwarded-Host") + "</body></html>"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	wv := NewWebVuln()
+	check := func(path, wantFinding, wantExposure string) {
+		t.Helper()
+		s := &recSink{}
+		if err := wv.Collect(context.Background(), graph.Entity{Type: graph.TypeURL, Key: srv.URL + path}, s); err != nil {
+			t.Fatal(err)
+		}
+		if !s.hasFact("finding", wantFinding) || !s.hasFact("exposure", wantExposure) {
+			t.Errorf("%s: expected %q/%q, facts=%+v", path, wantFinding, wantExposure, s.facts)
+		}
+	}
+	check("/ldap?q=x", "high ldap-injection q", "ldap_injection")
+	check("/serialized", "medium insecure-deserialization java-serialized", "deserialization_like")
+	check("/api/profile", "medium sensitive-data-exposure password_hash", "sensitive_data_exposure")
+	check("/cache", "medium web-cache-poisoning X-Forwarded-Host", "cache_poisoning")
+	s := &recSink{}
+	if err := wv.Collect(context.Background(), graph.Entity{Type: graph.TypeURL, Key: srv.URL + "/view?page=x"}, s); err != nil {
+		t.Fatal(err)
+	}
+	if !s.hasFact("finding", "high rfi page") {
+		t.Errorf("expected RFI finding, facts=%+v", s.facts)
+	}
+	if !s.hasEvidence("high rfi page") {
+		t.Errorf("expected RFI evidence, facts=%+v", s.facts)
+	}
+	_ = rfiHits
+}
+
 func TestWebVulnUpload(t *testing.T) {
 	var mu sync.Mutex
 	saved := map[string]string{}

@@ -53,6 +53,8 @@ type Env struct {
 	Vars map[string]string
 	// Auth carries session headers and cookies for an authenticated target scan.
 	Auth *Auth
+	// Auth2 is an optional second user's session for differential IDOR checks.
+	Auth2 *Auth
 	// Throttle adapts request pacing to target pressure (429/503 or slow
 	// responses). Nil disables adaptive pacing.
 	Throttle *Throttle
@@ -68,6 +70,12 @@ type Env struct {
 	NucleiTags string
 	// NucleiTemplates restricts nuclei to the listed template paths or names.
 	NucleiTemplates []string
+	// CheckDirs lists custom check definition files or directories (YAML/JSON).
+	CheckDirs []string
+	// DirWordlist adds custom path entries for content discovery.
+	DirWordlist []string
+	// ParamWordlist adds custom parameter names for hidden-parameter discovery.
+	ParamWordlist []string
 }
 
 // ctxKey is the unexported type for this package's context values.

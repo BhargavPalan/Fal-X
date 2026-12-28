@@ -28,6 +28,10 @@ type authFlags struct {
 	pass      string
 	userField string
 	passField string
+
+	loginURL2 string
+	user2     string
+	pass2     string
 }
 
 func addAuthFlags(fs *flag.FlagSet, o *authFlags) {
@@ -38,6 +42,46 @@ func addAuthFlags(fs *flag.FlagSet, o *authFlags) {
 	fs.StringVar(&o.pass, "login-pass", "", "password for --login-url (default $FALX_LOGIN_PASS)")
 	fs.StringVar(&o.userField, "login-user-field", "username", "form field name for the username")
 	fs.StringVar(&o.passField, "login-pass-field", "password", "form field name for the password")
+	fs.StringVar(&o.loginURL2, "login-url-2", "", "optional second user's login URL for differential IDOR checks")
+	fs.StringVar(&o.user2, "login-user-2", "", "username for --login-url-2 (default $FALX_LOGIN_USER2)")
+	fs.StringVar(&o.pass2, "login-pass-2", "", "password for --login-url-2 (default $FALX_LOGIN_PASS2)")
+}
+
+// buildSecondary logs in an optional second user for differential IDOR checks.
+func (o *authFlags) buildSecondary(ctx context.Context, env sources.Env) (*sources.Auth, error) {
+	if strings.TrimSpace(o.loginURL2) == "" {
+		return nil, nil
+	}
+	user := strings.TrimSpace(o.user2)
+	if user == "" {
+		user = strings.TrimSpace(env.Vars["FALX_LOGIN_USER2"])
+	}
+	if user == "" {
+		user = strings.TrimSpace(os.Getenv("FALX_LOGIN_USER2"))
+	}
+	pass := o.pass2
+	if pass == "" {
+		pass = env.Vars["FALX_LOGIN_PASS2"]
+	}
+	if pass == "" {
+		pass = os.Getenv("FALX_LOGIN_PASS2")
+	}
+	if user == "" || pass == "" {
+		return nil, logging.Usagef("--login-url-2 needs a username and password (flags or FALX_LOGIN_USER2/FALX_LOGIN_PASS2)")
+	}
+	base := &sources.Auth{Headers: map[string]string{}}
+	cookies, token, err := loginForm(ctx, o.loginURL2, user, pass, o.userField, o.passField, base)
+	if err != nil {
+		return nil, logging.Runtimef("second login: %v", err)
+	}
+	headers := map[string]string{}
+	if cookies != "" {
+		headers["Cookie"] = cookies
+	}
+	if token != "" {
+		headers["Authorization"] = "Bearer " + token
+	}
+	return &sources.Auth{Headers: headers}, nil
 }
 
 // build creates the Auth value, optionally logging in first. It never logs a

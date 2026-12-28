@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/BhargavPalan/Fal-X/internal/exposure"
+	"github.com/BhargavPalan/Fal-X/internal/findings"
 	"github.com/BhargavPalan/Fal-X/internal/graph"
 	"github.com/BhargavPalan/Fal-X/internal/sources/native"
 	"github.com/BhargavPalan/Fal-X/internal/store"
@@ -67,7 +68,7 @@ func Run(ctx context.Context, db *store.DB, orgID int64, chk Checker) (Summary, 
 	return sum, writeResults(ctx, db, results)
 }
 
-// candidate is one reported exposure to re-check.
+// candidate is one reported finding to re-check.
 type candidate interface {
 	check(ctx context.Context, chk Checker) (Verdict, string)
 	entityID() int64
@@ -75,6 +76,10 @@ type candidate interface {
 	// when the verdict is confirmed, so a confirmed exposure outranks an unverified one.
 	confirmedFinding() (value, class string)
 	label() string
+	// assetHint and exactFingerprint map a candidate back to normalized finding rows
+	// for automatic fixed/regressed lifecycle updates.
+	assetHint() string
+	exactFingerprint() (string, bool)
 }
 
 // exposedFileCand is a served sensitive file to re-request by its URL.
@@ -88,6 +93,13 @@ type exposedFileCand struct {
 
 func (c exposedFileCand) entityID() int64 { return c.id }
 func (c exposedFileCand) label() string   { return c.class }
+func (c exposedFileCand) assetHint() string {
+	if u, err := url.Parse(c.rawURL); err == nil && u.Hostname() != "" {
+		return u.Hostname()
+	}
+	return c.rawURL
+}
+func (c exposedFileCand) exactFingerprint() (string, bool) { return "", false }
 func (c exposedFileCand) confirmedFinding() (string, string) {
 	return c.findingValue + " (verified)", c.class
 }
@@ -109,8 +121,10 @@ type takeoverCand struct {
 	provider string
 }
 
-func (c takeoverCand) entityID() int64 { return c.id }
-func (c takeoverCand) label() string   { return "takeover" }
+func (c takeoverCand) entityID() int64                  { return c.id }
+func (c takeoverCand) label() string                    { return "takeover" }
+func (c takeoverCand) assetHint() string                { return c.host }
+func (c takeoverCand) exactFingerprint() (string, bool) { return "", false }
 func (c takeoverCand) confirmedFinding() (string, string) {
 	return "critical subdomain-takeover-confirmed " + c.provider, "takeover"
 }
@@ -149,11 +163,57 @@ func readCandidates(ctx context.Context, db *store.DB) ([]candidate, error) {
 		if err != nil {
 			return err
 		}
+		replays, err := readReplayCandidates(ctx, tx)
+		if err != nil {
+			return err
+		}
 		cands = append(cands, files...)
 		cands = append(cands, takeovers...)
+		cands = append(cands, replays...)
 		return nil
 	})
 	return cands, err
+}
+
+// readReplayCandidates builds re-check candidates from normalized findings that
+// have a replayable stored curl reproduction and a deterministic predicate.
+func readReplayCandidates(ctx context.Context, tx *sql.Tx) ([]candidate, error) {
+	all, err := findings.List(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	var out []candidate
+	seen := map[string]bool{}
+	for _, f := range all {
+		if f.Suppressed || f.Status == findings.StatusFalsePos || f.Status == findings.StatusAcceptedRisk {
+			continue
+		}
+		if f.Reproduction == "" || !supportedReplayClass(f.Class) {
+			continue
+		}
+		if seen[f.Fingerprint] {
+			continue
+		}
+		if _, ok := parseCurlCommand(f.Reproduction); !ok {
+			// Boolean SQLi reproductions contain two curl commands separated by " ; ".
+			if !(f.Class == "sql-injection" && strings.Contains(f.Reproduction, " ; ")) {
+				continue
+			}
+			parts := strings.SplitN(f.Reproduction, " ; ", 2)
+			if _, okA := parseCurlCommand(parts[0]); !okA {
+				continue
+			}
+			if _, okB := parseCurlCommand(parts[1]); !okB {
+				continue
+			}
+		}
+		if f.EntityID == 0 {
+			continue
+		}
+		seen[f.Fingerprint] = true
+		out = append(out, replayCand{id: f.EntityID, f: f})
+	}
+	return out, nil
 }
 
 // readExposedFiles finds URL entities whose path is a known sensitive file, each the
@@ -215,23 +275,93 @@ func writeResults(ctx context.Context, db *store.DB, results []result) error {
 		return nil
 	}
 	return db.InTx(ctx, func(tx *sql.Tx) error {
+		all, err := findings.List(ctx, tx)
+		if err != nil {
+			return err
+		}
 		for _, r := range results {
 			ref := graph.Ref(r.cand.entityID())
-			value := fmt.Sprintf("%s %s — %s", r.verdict, r.cand.label(), r.evidence)
+			value := fmt.Sprintf("%s %s - %s", r.verdict, r.cand.label(), r.evidence)
 			if err := graph.AddFact(ctx, tx, ref, "verification", value, source, false, r.verdict.confidence(), 0); err != nil {
 				return err
 			}
-			if r.verdict != Confirmed {
-				continue
+			if r.verdict == Confirmed {
+				fv, class := r.cand.confirmedFinding()
+				if err := graph.AddFact(ctx, tx, ref, "finding", fv, source, false, 0.95, 0); err != nil {
+					return err
+				}
+				if err := graph.AddFact(ctx, tx, ref, "exposure", class, source, false, 0.95, 0); err != nil {
+					return err
+				}
 			}
-			fv, class := r.cand.confirmedFinding()
-			if err := graph.AddFact(ctx, tx, ref, "finding", fv, source, false, 0.95, 0); err != nil {
-				return err
-			}
-			if err := graph.AddFact(ctx, tx, ref, "exposure", class, source, false, 0.95, 0); err != nil {
+			if err := updateLifecycle(ctx, tx, all, r.cand, r.verdict); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
+}
+
+// updateLifecycle maps verification verdicts onto finding triage statuses:
+// confirmed findings become confirmed (or regressed if previously fixed), and
+// refuted findings become fixed. Operator decisions (false-positive,
+// accepted-risk) are never overwritten.
+func updateLifecycle(ctx context.Context, tx *sql.Tx, all []findings.Finding, cand candidate, verdict Verdict) error {
+	var targets []findings.Finding
+	if fp, ok := cand.exactFingerprint(); ok {
+		for _, f := range all {
+			if f.Fingerprint == fp {
+				targets = append(targets, f)
+			}
+		}
+	} else {
+		hint := strings.ReplaceAll(strings.ToLower(cand.label()), "_", "-")
+		host := hostHint(cand.assetHint())
+		for _, f := range all {
+			if hostHint(f.Asset) != host {
+				continue
+			}
+			cls := strings.ReplaceAll(strings.ToLower(f.Class), "_", "-")
+			if hint == "" || cls == "" {
+				continue
+			}
+			if strings.Contains(cls, hint) || strings.Contains(hint, cls) {
+				targets = append(targets, f)
+			}
+		}
+	}
+	for _, t := range targets {
+		switch verdict {
+		case Confirmed:
+			if t.Status == findings.StatusFixed {
+				if err := findings.SetStatus(ctx, tx, t.Fingerprint, findings.StatusRegressed); err != nil {
+					return err
+				}
+			} else if t.Status == "" || t.Status == findings.StatusOpen {
+				if err := findings.SetStatus(ctx, tx, t.Fingerprint, findings.StatusConfirmed); err != nil {
+					return err
+				}
+			}
+		case Refuted:
+			if t.Status == "" || t.Status == findings.StatusOpen || t.Status == findings.StatusConfirmed || t.Status == findings.StatusRegressed {
+				if err := findings.SetStatus(ctx, tx, t.Fingerprint, findings.StatusFixed); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func hostHint(asset string) string {
+	a := strings.TrimSpace(asset)
+	if strings.Contains(a, "://") {
+		if u, err := url.Parse(a); err == nil && u.Hostname() != "" {
+			return strings.ToLower(u.Hostname())
+		}
+	}
+	if h, _, ok := strings.Cut(a, ":"); ok && !strings.Contains(a, "://") {
+		return strings.ToLower(h)
+	}
+	return strings.ToLower(a)
 }

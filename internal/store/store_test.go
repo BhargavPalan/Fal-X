@@ -195,7 +195,7 @@ func TestMigrateAppliesAndRollsBack(t *testing.T) {
 	for _, want := range []string{
 		"org", "app_user", "run",
 		"entity", "entity_edge", "entity_fact", "source_cache",
-		"match_result",
+		"match_result", "finding_triage", "scan_session", "exploit_attempt",
 		"schema_migration",
 	} {
 		var n int
@@ -215,7 +215,7 @@ func TestMigrateAppliesAndRollsBack(t *testing.T) {
 	// One policy per tenant-scoped table: org itself is deliberately not
 	// covered, since a session must be able to look up its own org row before
 	// it has an org id.
-	wantPolicies := 7
+	wantPolicies := 10
 	if err := db.SQL().QueryRowContext(ctx,
 		"SELECT count(*) FROM pg_policies WHERE schemaname='public'").Scan(&policies); err != nil {
 		t.Fatalf("count policies: %v", err)
@@ -262,8 +262,8 @@ func TestMigrateAppliesAndRollsBack(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if checked != 7 {
-		t.Errorf("checked %d tenant tables, want 7", checked)
+	if checked != 10 {
+		t.Errorf("checked %d tenant tables, want 10", checked)
 	}
 
 	reverted, err := db.Rollback(ctx, 0)

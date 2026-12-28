@@ -44,9 +44,21 @@ func runScan(ctx context.Context, args []string) error {
 	nucleiTags := fs.String("nuclei-tags", "", "comma-separated nuclei tags to include")
 	var nucleiTemplates multiFlag
 	fs.Var(&nucleiTemplates, "nuclei-templates", "nuclei template path or name to include (repeatable, comma-separated)")
+	var customChecks multiFlag
+	fs.Var(&customChecks, "checks", "custom check YAML/JSON file or directory (repeatable, comma-separated)")
+	dirWordlist := fs.String("wordlist", "", "extra content-discovery paths file, one path per line")
+	paramWordlist := fs.String("param-wordlist", "", "extra parameter names file, one name per line")
+	profile := fs.String("profile", "", "scan preset: quick, standard, deep or stealth")
+	proxyURL := fs.String("proxy", "", "HTTP(S)/SOCKS5 proxy URL for target requests and shell-out tools")
+	configFile := fs.String("config", "", "YAML config file with scan defaults")
 	var auth authFlags
 	addAuthFlags(fs, &auth)
-	if err := parseFlags(fs, "fal-x scan <domain|host|url|ip|cidr|asn>... [--mode] [--depth N] [--budget N] [--org slug] [--scope value]", args); err != nil {
+	if err := parseFlags(fs, "fal-x scan <domain|host|url|ip|cidr|asn>... [--mode] [--depth N] [--budget N] [--org slug] [--scope value] [--profile quick|standard|deep|stealth] [--checks dir] [--config file]", args); err != nil {
+		return err
+	}
+	rtOpts, err := resolveRuntimeOptions(fs, *configFile, *profile, *proxyURL, *dirWordlist, *paramWordlist, customChecks,
+		mode, depth, budget, rateLimit, concurrency)
+	if err != nil {
 		return err
 	}
 
@@ -102,6 +114,9 @@ func runScan(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	env.CheckDirs = rtOpts.CheckDirs
+	env.DirWordlist = rtOpts.DirWordlist
+	env.ParamWordlist = rtOpts.ParamWords
 
 	if *dryRun {
 		printScanPlan(seeds, *mode, *depth, *budget, *fanout, env)
@@ -127,6 +142,10 @@ func runScan(ctx context.Context, args []string) error {
 		return err
 	}
 	env.Auth = authCfg
+	env.Auth2, err = auth.buildSecondary(ctx, env)
+	if err != nil {
+		return err
+	}
 	env.Throttle = sources.NewThrottle()
 	env.ToolTimeout = *toolTimeout
 	env.NucleiSeverity = *nucleiSeverity

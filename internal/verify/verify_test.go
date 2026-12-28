@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/BhargavPalan/Fal-X/internal/findings"
 	"github.com/BhargavPalan/Fal-X/internal/graph"
 	"github.com/BhargavPalan/Fal-X/internal/storetest"
 )
@@ -34,6 +36,102 @@ func (f fakeChecker) Get(_ context.Context, rawURL string) ([]byte, int, bool) {
 
 func (f fakeChecker) Resolves(_ context.Context, host string) (bool, error) {
 	return f.resolves[host], nil
+}
+
+type fakeReplayChecker struct {
+	fakeChecker
+	body   []byte
+	status int
+}
+
+func (f fakeReplayChecker) Request(_ context.Context, _, _ string, _ map[string]string, _ []byte) ([]byte, int, http.Header, bool) {
+	if f.status == 0 {
+		return nil, 0, nil, false
+	}
+	return f.body, f.status, http.Header{}, true
+}
+
+func TestVerifyReplayAndLifecycleFixedRegressed(t *testing.T) {
+	db := storetest.NewTestDB(t)
+	ctx := context.Background()
+	slug := fmt.Sprintf("verify-life-%d", time.Now().UnixNano())
+	orgID, err := db.EnsureOrg(ctx, slug, slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = db.SQL().ExecContext(ctx, "DELETE FROM org WHERE slug = $1", slug) })
+	scoped, _ := db.WithOrg(ctx, orgID)
+
+	asset := "https://app.example.test/search?q=x"
+	value := "high reflected-xss q"
+	if err := scoped.InTx(ctx, func(tx *sql.Tx) error {
+		u, err := graph.Resolve(ctx, tx, orgID, graph.TypeURL, asset, asset, 1)
+		if err != nil {
+			return err
+		}
+		if err := graph.AddFact(ctx, tx, u, "finding", value, "native/webvuln", false, 0.9, 0); err != nil {
+			return err
+		}
+		return graph.AddFact(ctx, tx, u, "reproduction", value+" | curl -sSk '"+asset+"'", "native/webvuln", false, 0.9, 0)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	marker := `falx92"><svg/onload=alert(1)>`
+	check := func(body string) Verdict {
+		t.Helper()
+		chk := fakeReplayChecker{body: []byte(body), status: 200}
+		sum, err := Run(ctx, scoped, orgID, chk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sum.Confirmed+sum.Refuted+sum.Inconclusive == 0 {
+			t.Fatal("expected at least one replay candidate")
+		}
+		if sum.Confirmed == 1 {
+			return Confirmed
+		}
+		if sum.Refuted == 1 {
+			return Refuted
+		}
+		return Inconclusive
+	}
+	statusOf := func() string {
+		t.Helper()
+		var st string
+		if err := scoped.InTx(ctx, func(tx *sql.Tx) error {
+			all, err := findings.List(ctx, tx)
+			if err != nil {
+				return err
+			}
+			for _, f := range all {
+				if f.Value == value {
+					st = f.Status
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	if check("<html><body>"+marker+"</body></html>") != Confirmed {
+		t.Fatal("expected confirmation on reflected marker")
+	}
+	if st := statusOf(); st != findings.StatusConfirmed {
+		t.Errorf("status after confirmed = %q, want confirmed", st)
+	}
+	if check("<html><body>&lt;svg&gt;</body></html>") != Refuted {
+		t.Fatal("expected refutation when marker is gone")
+	}
+	if st := statusOf(); st != findings.StatusFixed {
+		t.Errorf("status after refuted = %q, want fixed", st)
+	}
+	if check("<html><body>"+marker+"</body></html>") != Confirmed {
+		t.Fatal("expected re-confirmation")
+	}
+	if st := statusOf(); st != findings.StatusRegressed {
+		t.Errorf("status after reappearance = %q, want regressed", st)
+	}
 }
 
 func TestVerifyConfirmsTakeoverAndExposedFile(t *testing.T) {

@@ -76,6 +76,35 @@ func TestWebVulnBlindSQLi(t *testing.T) {
 	}
 }
 
+func TestWebVulnCrossUserDifferentialIDOR(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/users/1" {
+			http.NotFound(w, r)
+			return
+		}
+		c, err := r.Cookie("sid")
+		if err != nil || (c.Value != "userA" && c.Value != "userB") {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		// Both users can read object 1.
+		_, _ = w.Write([]byte("<html><head><title>User 1</title></head><body>user 1 private profile data</body></html>"))
+	}))
+	defer srv.Close()
+	ctx := sources.WithEnv(context.Background(), sources.Env{
+		Auth:  &sources.Auth{Headers: map[string]string{"Cookie": "sid=userA"}},
+		Auth2: &sources.Auth{Headers: map[string]string{"Cookie": "sid=userB"}},
+	})
+	wv := NewWebVuln()
+	s := &recSink{}
+	if err := wv.Collect(ctx, graph.Entity{Type: graph.TypeURL, Key: srv.URL + "/users/1"}, s); err != nil {
+		t.Fatal(err)
+	}
+	if !s.hasFact("finding", "high idor-cross-user /users/1") {
+		t.Errorf("expected cross-user IDOR finding, facts=%+v", s.facts)
+	}
+}
+
 func TestWebVulnQueryIDOR(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cookie, _ := r.Cookie("sid")
