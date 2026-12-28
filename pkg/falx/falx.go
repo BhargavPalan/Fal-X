@@ -20,14 +20,22 @@ import (
 
 // Public aliases for plugin authors.
 type (
-	Source     = sources.Source
-	Sink       = sources.Sink
+	// Source is the plugin-facing collection contract.
+	Source = sources.Source
+	// Sink receives entities and facts emitted by a source.
+	Sink = sources.Sink
+	// Capability describes a source's inputs, outputs and cost.
 	Capability = sources.Capability
-	Env        = sources.Env
-	Entity     = graph.Entity
+	// Env carries scan-scoped keys and runtime options to a source.
+	Env = sources.Env
+	// Entity is a graph node produced or consumed by a source.
+	Entity = graph.Entity
+	// EntityType identifies the kind of graph node.
 	EntityType = graph.EntityType
-	Ref        = graph.Ref
-	Seed       = graph.Seed
+	// Ref identifies an entity by type and key.
+	Ref = graph.Ref
+	// Seed is an input target supplied to a source.
+	Seed = graph.Seed
 )
 
 // Entity type constants.

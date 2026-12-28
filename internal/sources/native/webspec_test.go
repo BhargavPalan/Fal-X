@@ -11,6 +11,14 @@ import (
 	"github.com/BhargavPalan/Fal-X/internal/graph"
 )
 
+func testGet(ctx context.Context, rawURL string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil) //nolint:gosec // test helper fetches fixture-controlled URLs
+	if err != nil {
+		return nil, err
+	}
+	return http.DefaultClient.Do(req) //nolint:gosec // test helper intentionally fetches fixture URLs
+}
+
 func TestWebSpecProbesOpenAPIJSONFieldsSafely(t *testing.T) {
 	deleteHits := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -33,8 +41,11 @@ func TestWebSpecProbesOpenAPIJSONFieldsSafely(t *testing.T) {
 				http.Error(w, "Fatal error: Uncaught mysqli_sql_exception: You have an error in your SQL syntax", http.StatusInternalServerError)
 			default:
 				if target, _ := body["url"].(string); target != "" {
-					if resp, err := http.Get(target); err == nil { //nolint:gosec // test fixture deliberately fetches the callback URL
-						_ = resp.Body.Close()
+					req, reqErr := http.NewRequestWithContext(r.Context(), http.MethodGet, target, nil)
+					if reqErr == nil {
+						if resp, err := http.DefaultClient.Do(req); err == nil { //nolint:gosec // test fixture deliberately fetches the callback URL
+							_ = resp.Body.Close()
+						}
 					}
 				}
 				_, _ = w.Write([]byte("ok"))

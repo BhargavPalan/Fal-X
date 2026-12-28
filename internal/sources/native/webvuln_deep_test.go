@@ -113,7 +113,7 @@ func TestWebVulnQueryIDOR(t *testing.T) {
 			return
 		}
 		id := r.URL.Query().Get("id")
-		_, _ = w.Write([]byte("<html><head><title>Order " + id + "</title></head><body>order " + id + " private details</body></html>"))
+		_, _ = w.Write([]byte("<html><head><title>Order " + id + "</title></head><body>order " + id + " private details</body></html>")) //nolint:gosec // intentionally reflected IDOR fixture
 	}))
 	defer srv.Close()
 	ctx := sources.WithEnv(context.Background(), sources.Env{Auth: &sources.Auth{Headers: map[string]string{"Cookie": "sid=abc"}}})

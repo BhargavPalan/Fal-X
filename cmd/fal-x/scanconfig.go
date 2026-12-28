@@ -2,7 +2,6 @@ package main
 
 import (
 	"flag"
-	"fmt"
 	"net/url"
 	"os"
 	"strings"
@@ -183,9 +182,4 @@ func resolveRuntimeOptions(fs *flag.FlagSet, cfgPath, profile, proxy, wordlist, 
 		}
 	}
 	return out, nil
-}
-
-// applyToEnv copies resolved runtime options onto a source environment.
-func (o resolvedOptions) applyToEnvString() string {
-	return fmt.Sprintf("checks=%d dir_wordlist=%d param_wordlist=%d", len(o.CheckDirs), len(o.DirWordlist), len(o.ParamWords))
 }

@@ -17,7 +17,7 @@ func TestHTTPMethodsDetectsTrace(t *testing.T) {
 			w.Header().Set("Allow", "GET, HEAD, OPTIONS, TRACE")
 			w.WriteHeader(http.StatusOK)
 		case http.MethodTrace:
-			_, _ = w.Write([]byte("TRACE / HTTP/1.1\r\nHost: " + r.Host + "\r\n\r\n"))
+			_, _ = w.Write([]byte("TRACE / HTTP/1.1\r\nHost: " + r.Host + "\r\n\r\n")) //nolint:gosec // intentionally reflective TRACE fixture
 		default:
 			_, _ = w.Write([]byte("home"))
 		}

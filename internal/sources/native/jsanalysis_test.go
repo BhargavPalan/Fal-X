@@ -75,7 +75,7 @@ func TestJSAnalysisDoesNotFollowOffHostSourceMap(t *testing.T) {
 }
 
 func TestJSAnalysisFindsSecretsInBundle(t *testing.T) {
-	const js = `const cfg = { key: "AKIAIOSFODNN7EXAMPLE", api: "/api/v2/orders" };`
+	const js = `const cfg = { key: "AKIAIOSFODNN7EXAMPLE", api: "/api/v2/orders" };` //nolint:gosec // documented AWS example key used as a detection fixture
 	doer := doerFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.String() == "https://cdn.example.com/app.js" {
 			return stubResp(200, js), nil

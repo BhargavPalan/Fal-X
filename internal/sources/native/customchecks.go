@@ -114,7 +114,7 @@ func (c *CustomChecks) Collect(ctx context.Context, in graph.Entity, sink source
 	}
 	for _, chk := range checks {
 		if err := ctx.Err(); err != nil {
-			return nil
+			return nil //nolint:nilerr // cancellation stops custom checks without failing the scan
 		}
 		target := expandVars(chk.Path, u, origin)
 		if target == "" {
@@ -278,7 +278,7 @@ func loadCustomChecks(dirs []string) ([]CustomCheck, error) {
 		}
 		_ = filepath.WalkDir(entry, func(p string, d os.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
-				return nil
+				return nil //nolint:nilerr // unreadable entries are skipped during discovery
 			}
 			addFile(p)
 			return nil

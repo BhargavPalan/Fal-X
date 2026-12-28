@@ -72,7 +72,7 @@ func postForms(body []byte, page *url.URL) []postForm {
 			}
 			fields = append(fields, formField{name: name, typ: typ})
 		}
-		for _, tag := range htmlInputRe.FindAllString(string(inner), -1) {
+		for _, tag := range htmlInputRe.FindAllString(inner, -1) {
 			typ := strings.ToLower(htmlAttr(tag, "type"))
 			name := strings.TrimSpace(htmlAttr(tag, "name"))
 			val := htmlAttr(tag, "value")
@@ -122,7 +122,7 @@ func postForms(body []byte, page *url.URL) []postForm {
 				addProbe(name, typ)
 			}
 		}
-		for _, tag := range htmlOtherFieldRe.FindAllString(string(inner), -1) {
+		for _, tag := range htmlOtherFieldRe.FindAllString(inner, -1) {
 			name := strings.TrimSpace(htmlAttr(tag, "name"))
 			if name == "" {
 				continue
@@ -140,7 +140,7 @@ func postForms(body []byte, page *url.URL) []postForm {
 			}
 			addProbe(name, "textarea")
 		}
-		for _, tag := range htmlButtonTagRe.FindAllString(string(inner), -1) {
+		for _, tag := range htmlButtonTagRe.FindAllString(inner, -1) {
 			if typ := strings.ToLower(htmlAttr(tag, "type")); typ != "" && typ != "submit" {
 				continue
 			}
@@ -236,7 +236,7 @@ func (w *WebVuln) probePostForms(ctx context.Context, page *url.URL, baseBody []
 					}
 				}
 			}
-			if !sstiFound && strings.Contains(string(baseBody), "9359") == false {
+			if !sstiFound && !strings.Contains(string(baseBody), "9359") {
 				vals := cloneValues(form.values)
 				payload := "falx{{1337*7}}"
 				vals.Set(field.name, payload)

@@ -40,7 +40,7 @@ func TestBrowserDetectsDOMXSSOnlyWhenRawResponseIsClean(t *testing.T) {
 
 	// A server-side reflected page must not be reported as DOM XSS by this source.
 	reflectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("<html><body>" + r.URL.Query().Get("q") + "</body></html>"))
+		_, _ = w.Write([]byte("<html><body>" + r.URL.Query().Get("q") + "</body></html>")) //nolint:gosec // intentionally reflected fixture
 	}))
 	defer reflectSrv.Close()
 	s2 := &recSink{}

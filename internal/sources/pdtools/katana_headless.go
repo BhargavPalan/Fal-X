@@ -23,10 +23,12 @@ type KatanaHeadless struct {
 	seen map[string]bool
 }
 
+// NewKatanaHeadless constructs a headless-browser katana source.
 func NewKatanaHeadless() *KatanaHeadless {
 	return &KatanaHeadless{Runner: defaultRunner, Depth: "2"}
 }
 
+// Capability describes the headless katana source's graph behavior.
 func (k *KatanaHeadless) Capability() sources.Capability {
 	return sources.Capability{
 		Name:     "pdtools/katana-headless",
@@ -43,13 +45,14 @@ func (k *KatanaHeadless) Available(sources.Env) bool {
 	return available("katana") && chromeInstalled()
 }
 
+// Collect crawls the target with headless Chrome and emits discovered URLs.
 func (k *KatanaHeadless) Collect(ctx context.Context, in graph.Entity, sink sources.Sink) error {
 	if !safeArg(in.Key) || sources.IsLogoutURL(in.Key) {
 		return nil
 	}
 	u, err := url.Parse(in.Key)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil
+		return nil //nolint:nilerr // non-HTTP entities are not katana targets
 	}
 	origin := u.Scheme + "://" + u.Host
 	k.mu.Lock()

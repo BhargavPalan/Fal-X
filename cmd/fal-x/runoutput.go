@@ -172,10 +172,10 @@ func writeRunOutput(ctx context.Context, db *store.DB, meta runOutputMeta) (stri
 		if err != nil {
 			return err
 		}
+		defer rows.Close()
 		for rows.Next() {
 			var typ, key string
 			if err := rows.Scan(&typ, &key); err != nil {
-				rows.Close()
 				return err
 			}
 			entityCounts[typ]++
@@ -191,9 +191,6 @@ func writeRunOutput(ctx context.Context, db *store.DB, meta runOutputMeta) (stri
 			case graph.TypeEndpoint:
 				endpoints = append(endpoints, key)
 			}
-		}
-		if err := rows.Close(); err != nil {
-			return err
 		}
 		if err := rows.Err(); err != nil {
 			return err
@@ -218,16 +215,13 @@ func writeRunOutput(ctx context.Context, db *store.DB, meta runOutputMeta) (stri
 		if err != nil {
 			return err
 		}
+		defer evRows.Close()
 		for evRows.Next() {
 			var asset, value string
 			if err := evRows.Scan(&asset, &value); err != nil {
-				evRows.Close()
 				return err
 			}
 			evidenceRows = append(evidenceRows, [2]string{asset, value})
-		}
-		if err := evRows.Close(); err != nil {
-			return err
 		}
 		if err := evRows.Err(); err != nil {
 			return err

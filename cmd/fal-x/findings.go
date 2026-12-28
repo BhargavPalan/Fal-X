@@ -707,7 +707,6 @@ func runFindingsExport(ctx context.Context, args []string) error {
 	doc := findings.BuildDocument(filtered, chains, time.Now())
 	if *redact {
 		doc = findings.RedactDocument(doc)
-		filtered = doc.Findings
 	}
 	rendered, err := findings.RenderReport(doc, *format)
 	if err != nil {
@@ -781,7 +780,7 @@ func pushGitHub(ctx context.Context, client *http.Client, repo string, tickets [
 	for _, t := range tickets {
 		payload := map[string]any{"title": t.Title, "body": t.Body, "labels": t.Labels}
 		b, _ := json.Marshal(payload)
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(b))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(b)) //nolint:gosec // GitHub API base is operator-configured
 		if err != nil {
 			return err
 		}
@@ -789,7 +788,7 @@ func pushGitHub(ctx context.Context, client *http.Client, repo string, tickets [
 		req.Header.Set("Accept", "application/vnd.github+json")
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("User-Agent", "fal-x")
-		resp, err := client.Do(req)
+		resp, err := client.Do(req) //nolint:gosec // request is built from the configured GitHub endpoint
 		if err != nil {
 			return err
 		}
@@ -840,7 +839,7 @@ func pushJira(ctx context.Context, client *http.Client, project string, tickets 
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 		_ = resp.Body.Close()
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return fmt.Errorf("Jira returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+			return fmt.Errorf("jira returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 		}
 	}
 	return nil

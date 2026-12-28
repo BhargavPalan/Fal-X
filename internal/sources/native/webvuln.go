@@ -519,7 +519,7 @@ func missingCSRFForms(body []byte, page *url.URL) []string {
 		if hasToken || !hasField {
 			continue
 		}
-		path := action
+		var path string
 		if ref, err := url.Parse(action); err == nil {
 			resolved := page.ResolveReference(ref)
 			path = resolved.EscapedPath()

@@ -150,8 +150,9 @@ func List(ctx context.Context, tx *sql.Tx) ([]Finding, error) {
 	if err != nil {
 		return nil, fmt.Errorf("findings: list: %w", err)
 	}
+	defer rows.Close()
 	type rawFinding struct {
-		id, entityID               int64
+		entityID                   int64
 		kind, asset, value, source string
 		criticality                int
 		firstSeen, lastSeen        time.Time
@@ -160,13 +161,9 @@ func List(ctx context.Context, tx *sql.Tx) ([]Finding, error) {
 	for rows.Next() {
 		var r rawFinding
 		if err := rows.Scan(&r.entityID, &r.kind, &r.asset, &r.criticality, &r.value, &r.source, &r.firstSeen, &r.lastSeen); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		raw = append(raw, r)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -189,11 +186,11 @@ func List(ctx context.Context, tx *sql.Tx) ([]Finding, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer frows.Close()
 	for frows.Next() {
 		var asset, key, value string
 		var seen time.Time
 		if err := frows.Scan(&asset, &key, &value, &seen); err != nil {
-			frows.Close()
 			return nil, err
 		}
 		switch key {
@@ -214,9 +211,6 @@ func List(ctx context.Context, tx *sql.Tx) ([]Finding, error) {
 			screenshotByAsset[asset] = append(screenshotByAsset[asset], value)
 		}
 	}
-	if err := frows.Close(); err != nil {
-		return nil, err
-	}
 	if err := frows.Err(); err != nil {
 		return nil, err
 	}
@@ -228,11 +222,11 @@ func List(ctx context.Context, tx *sql.Tx) ([]Finding, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer trows.Close()
 	for trows.Next() {
 		var tr TriageRow
 		var due sql.NullTime
 		if err := trows.Scan(&tr.Fingerprint, &tr.Status, &tr.Assignee, &tr.Notes, &due, &tr.Suppressed, &tr.UpdatedAt); err != nil {
-			trows.Close()
 			return nil, err
 		}
 		if due.Valid {
@@ -240,9 +234,6 @@ func List(ctx context.Context, tx *sql.Tx) ([]Finding, error) {
 			tr.DueDate = &d
 		}
 		triage[tr.Fingerprint] = tr
-	}
-	if err := trows.Close(); err != nil {
-		return nil, err
 	}
 	if err := trows.Err(); err != nil {
 		return nil, err

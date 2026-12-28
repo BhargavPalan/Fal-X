@@ -1,6 +1,7 @@
 package sources
 
 import (
+	"context"
 	"net/http"
 	"testing"
 )
@@ -35,7 +36,7 @@ func TestAuthApplySkipsLogoutPaths(t *testing.T) {
 		"http://example.test/sign-out?next=/",
 		"http://example.test/account/signout",
 	} {
-		req, _ := http.NewRequest(http.MethodGet, raw, nil)
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, raw, nil)
 		a.Apply(req)
 		if req.Header.Get("Cookie") != "" || req.Header.Get("Authorization") != "" {
 			t.Errorf("%s received session headers", raw)
@@ -46,7 +47,7 @@ func TestAuthApplySkipsLogoutPaths(t *testing.T) {
 		"http://example.test/logout-report",
 		"http://example.test/account/session",
 	} {
-		req, _ := http.NewRequest(http.MethodGet, raw, nil)
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, raw, nil)
 		a.Apply(req)
 		if req.Header.Get("Cookie") != "sid=abc" {
 			t.Errorf("%s did not receive cookie", raw)

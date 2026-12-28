@@ -38,12 +38,11 @@ type chainRule struct {
 	impact   string
 	summary  string
 	// left and right are class sets; a chain fires when one finding matches each
-	// side on the same host (or, when sameAsset is true, on the same asset).
-	left      map[string]bool
-	right     map[string]bool
-	sameAsset bool
-	whyLeft   string
-	whyRight  string
+	// side on the same host.
+	left     map[string]bool
+	right    map[string]bool
+	whyLeft  string
+	whyRight string
 }
 
 var (

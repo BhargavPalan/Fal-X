@@ -55,7 +55,7 @@ func (r execRunner) Run(ctx context.Context, name string, args []string, stdin [
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // tool binaries come from the internal registry and args never pass through a shell
 	if env := sources.EnvFromContext(ctx); len(env.Vars) > 0 {
 		cmd.Env = childEnv(os.Environ(), env.Vars)
 	}

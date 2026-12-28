@@ -94,7 +94,7 @@ func TestHTTPProbeFlagsUnsafeSessionCookies(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		//nolint:gosec // fixture: deliberately missing Secure/HttpOnly to test detection
 		http.SetCookie(w, &http.Cookie{Name: "PHPSESSID", Value: "session-value", Path: "/"})
-		http.SetCookie(w, &http.Cookie{Name: "theme", Value: "dark", Path: "/"})
+		http.SetCookie(w, &http.Cookie{Name: "theme", Value: "dark", Path: "/"}) //nolint:gosec // plain-HTTP test fixture
 		_, _ = w.Write([]byte("ok"))
 	}))
 	defer srv.Close()

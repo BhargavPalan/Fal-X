@@ -114,7 +114,7 @@ func (b *Browser) Collect(ctx context.Context, in graph.Entity, sink sources.Sin
 	rawClient := &http.Client{Timeout: 8 * time.Second}
 	for _, name := range names {
 		if ctx.Err() != nil {
-			return nil
+			return nil //nolint:nilerr // cancellation stops probing without failing the scan
 		}
 		probeURL := withParam(u, name, domXSSMarker)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)

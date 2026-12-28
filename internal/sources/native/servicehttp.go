@@ -44,7 +44,7 @@ func (s *ServiceHTTP) Available(sources.Env) bool { return true }
 func (s *ServiceHTTP) Collect(ctx context.Context, in graph.Entity, sink sources.Sink) error {
 	host, port, err := net.SplitHostPort(in.Key)
 	if err != nil || host == "" || port == "" {
-		return nil
+		return nil //nolint:nilerr // non-service entities are not HTTP service targets
 	}
 	self := sink.Entity(graph.TypeService, in.Key, in.Key)
 	authority := net.JoinHostPort(host, port)

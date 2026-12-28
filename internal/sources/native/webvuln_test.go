@@ -319,7 +319,7 @@ func TestWebVulnProbesSafePostFormsAndSkipsSensitiveOnes(t *testing.T) {
 			v := r.FormValue("ip")
 			switch {
 			case strings.Contains(v, xssMarker):
-				_, _ = w.Write([]byte("<html><body>" + v + "</body></html>"))
+				_, _ = w.Write([]byte("<html><body>" + v + "</body></html>")) //nolint:gosec // intentionally reflected XSS fixture
 			case strings.Contains(v, "'"):
 				http.Error(w, "Fatal error: Uncaught mysqli_sql_exception: You have an error in your SQL syntax", http.StatusInternalServerError)
 			case strings.Contains(v, "echo falx"):
@@ -332,8 +332,7 @@ func TestWebVulnProbesSafePostFormsAndSkipsSensitiveOnes(t *testing.T) {
 			_, _ = w.Write([]byte("changed"))
 		case "/fetch":
 			if target := r.URL.Query().Get("webhook"); target != "" {
-				resp, err := http.Get(target) //nolint:gosec // test fixture deliberately fetches the callback URL
-				if err == nil {
+				if resp, err := testGet(r.Context(), target); err == nil { //nolint:gosec // test fixture deliberately fetches the callback URL
 					_ = resp.Body.Close()
 				}
 			}
@@ -405,7 +404,7 @@ func TestWebVulnHandlesErrorBaselineAndSubmitCompanion(t *testing.T) {
 				http.Error(w, "missing redirect", http.StatusInternalServerError)
 				return
 			}
-			http.Redirect(w, r, q.Get("redirect"), http.StatusFound)
+			http.Redirect(w, r, q.Get("redirect"), http.StatusFound) //nolint:gosec // intentionally open redirect fixture
 		case "/sqli":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			if !q.Has("Submit") {

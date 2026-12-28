@@ -13,7 +13,7 @@ import (
 )
 
 func TestServiceChecksRedisAndFTP(t *testing.T) {
-	redisLn, err := net.Listen("tcp", "127.0.0.1:0")
+	redisLn, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestServiceChecksRedisAndFTP(t *testing.T) {
 		t.Errorf("expected Redis finding, facts=%+v", sink.facts)
 	}
 
-	ftpLn, err := net.Listen("tcp", "127.0.0.1:0")
+	ftpLn, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestServiceChecksDockerAndKubernetesHTTP(t *testing.T) {
 }
 
 func TestServiceChecksGRPC(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestServiceChecksGRPC(t *testing.T) {
 }
 
 func TestServiceChecksSNMPPublicCommunity(t *testing.T) {
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	pc, err := (&net.ListenConfig{}).ListenPacket(context.Background(), "udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}

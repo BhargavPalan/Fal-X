@@ -13,6 +13,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/BhargavPalan/Fal-X/internal/lab"
 )
@@ -42,7 +43,15 @@ func main() {
 		fmt.Println("  ", u)
 	}
 	fmt.Fprintln(os.Stderr, "vulnlab is an intentionally vulnerable local test target; do not expose it publicly")
-	if err := http.ListenAndServe(*addr, handler); err != nil {
+	srv := &http.Server{
+		Addr:              *addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}
 }

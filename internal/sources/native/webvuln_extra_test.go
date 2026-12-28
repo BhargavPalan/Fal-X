@@ -84,7 +84,7 @@ func TestWebVulnBlindCommandCallback(t *testing.T) {
 		host := r.URL.Query().Get("host")
 		if idx := strings.Index(host, "curl -s "); idx >= 0 {
 			cb := strings.TrimSpace(host[idx+len("curl -s "):])
-			if resp, err := http.Get(cb); err == nil { //nolint:gosec // test fixture simulates command execution callback
+			if resp, err := testGet(r.Context(), cb); err == nil { //nolint:gosec // test fixture simulates command execution callback
 				_ = resp.Body.Close()
 			}
 		}
@@ -108,7 +108,7 @@ func TestWebVulnXXE(t *testing.T) {
 		if r.URL.Path == "/xml" && r.Method == http.MethodPost {
 			body, _ := io.ReadAll(r.Body)
 			if m := sysRe.FindSubmatch(body); len(m) == 2 {
-				if resp, err := http.Get(string(m[1])); err == nil { //nolint:gosec // test fixture resolves the XML external entity
+				if resp, err := testGet(r.Context(), string(m[1])); err == nil { //nolint:gosec // test fixture resolves the XML external entity
 					_ = resp.Body.Close()
 				}
 			}
@@ -247,7 +247,7 @@ func TestWebVulnStoredXSS(t *testing.T) {
 
 func TestWebVulnHostHeaderInjection(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("<html><body>reset link host: " + r.Host + " fwd: " + r.Header.Get("X-Forwarded-Host") + "</body></html>"))
+		_, _ = w.Write([]byte("<html><body>reset link host: " + r.Host + " fwd: " + r.Header.Get("X-Forwarded-Host") + "</body></html>")) //nolint:gosec // intentionally reflected host-header fixture
 	}))
 	defer srv.Close()
 	wv := NewWebVuln()
@@ -328,7 +328,7 @@ func TestWebVulnExtraClasses(t *testing.T) {
 			_, _ = w.Write([]byte(`{"id":1,"name":"Alice","password_hash":"abc","email":"a@example.test"}`))
 		case "/view":
 			if page := r.URL.Query().Get("page"); strings.HasPrefix(page, "http") {
-				if resp, err := http.Get(page); err == nil { //nolint:gosec // test fixture simulates remote file inclusion
+				if resp, err := testGet(r.Context(), page); err == nil { //nolint:gosec // test fixture simulates remote file inclusion
 					_, _ = io.Copy(w, resp.Body)
 					_ = resp.Body.Close()
 					return
@@ -337,7 +337,7 @@ func TestWebVulnExtraClasses(t *testing.T) {
 			_, _ = w.Write([]byte("page content"))
 		case "/cache":
 			w.Header().Set("Cache-Control", "public, max-age=60")
-			_, _ = w.Write([]byte("<html><body>host: " + r.Header.Get("X-Forwarded-Host") + "</body></html>"))
+			_, _ = w.Write([]byte("<html><body>host: " + r.Header.Get("X-Forwarded-Host") + "</body></html>")) //nolint:gosec // intentionally reflected host-header fixture
 		default:
 			http.NotFound(w, r)
 		}

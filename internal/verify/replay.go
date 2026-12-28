@@ -28,7 +28,7 @@ func ParseReproduction(raw string) (ReplayRequest, bool) {
 	if !ok {
 		return ReplayRequest{}, false
 	}
-	return ReplayRequest{Method: s.Method, URL: s.URL, Headers: s.Headers, Body: s.Body}, true
+	return ReplayRequest(s), true
 }
 
 // EvaluateReplay runs the class-specific verification predicate over a replay

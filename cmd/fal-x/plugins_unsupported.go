@@ -8,7 +8,7 @@ import "fmt"
 func loadPlugins(paths []string) error {
 	for _, path := range paths {
 		if path != "" {
-			return fmt.Errorf("Go plugins are not supported on this platform (cannot load %s)", path)
+			return fmt.Errorf("go plugins are not supported on this platform (cannot load %s)", path)
 		}
 	}
 	return nil

@@ -108,7 +108,7 @@ func TestIntegrationDSNIsExplicitOptIn(t *testing.T) {
 		t.Errorf("integrationDSN() = %q with only FALX_DSN/DATABASE_URL set, want empty", got)
 	}
 	t.Setenv("FALX_TEST_DSN", " postgres://falx:falx@127.0.0.1:5432/falx_test?sslmode=disable ")
-	if got, want := integrationDSN(), "postgres://falx:falx@127.0.0.1:5432/falx_test?sslmode=disable"; got != want {
+	if got, want := integrationDSN(), "postgres://falx:falx@127.0.0.1:5432/falx_test?sslmode=disable"; got != want { //nolint:gosec // test-only DSN
 		t.Errorf("integrationDSN() = %q, want %q", got, want)
 	}
 }

@@ -95,7 +95,7 @@ func TestDryRunPlanMatchesEngineSourceSelection(t *testing.T) {
 
 func TestLoadSourceEnvReadsProjectCredentialFile(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "config"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "config"), 0o750); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "config", ".env"), []byte("SHODAN_API_KEY=from-file\n"), 0o600); err != nil {

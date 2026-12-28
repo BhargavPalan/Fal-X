@@ -46,7 +46,7 @@ func TestAuthBuildPerformsFormLoginWithCSRF(t *testing.T) {
 				http.Error(w, "bad credentials", http.StatusUnauthorized)
 				return
 			}
-			http.SetCookie(w, &http.Cookie{Name: "session", Value: "sess-xyz", Path: "/"})
+			http.SetCookie(w, &http.Cookie{Name: "session", Value: "sess-xyz", Path: "/"}) //nolint:gosec // plain-HTTP test fixture
 			http.Redirect(w, r, "/home", http.StatusFound)
 		case "/home":
 			if c, err := r.Cookie("session"); err != nil || c.Value != "sess-xyz" {
@@ -87,7 +87,7 @@ func TestAuthLoginCollectsContextPathCookie(t *testing.T) {
 				http.Error(w, "bad", http.StatusUnauthorized)
 				return
 			}
-			http.SetCookie(w, &http.Cookie{Name: "JSESSIONID", Value: "scoped", Path: "/app"})
+			http.SetCookie(w, &http.Cookie{Name: "JSESSIONID", Value: "scoped", Path: "/app"}) //nolint:gosec // plain-HTTP test fixture
 			http.Redirect(w, r, "/app/home", http.StatusFound)
 		case "/app/home":
 			_, _ = w.Write([]byte("home"))
@@ -123,7 +123,7 @@ func TestAuthBuildJSONLoginCapturesTokenAndFallsBackToEmail(t *testing.T) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		http.SetCookie(w, &http.Cookie{Name: "session", Value: "sess-json", Path: "/"})
+		http.SetCookie(w, &http.Cookie{Name: "session", Value: "sess-json", Path: "/"}) //nolint:gosec // plain-HTTP test fixture
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"authentication":{"token":"jwt-token-123456"}}`))
 	}))
@@ -158,7 +158,7 @@ func TestAuthBuildRefreshRenewsExpiredSession(t *testing.T) {
 			http.Error(w, "bad", http.StatusUnauthorized)
 			return
 		}
-		http.SetCookie(w, &http.Cookie{Name: "session", Value: session, Path: "/"})
+		http.SetCookie(w, &http.Cookie{Name: "session", Value: session, Path: "/"}) //nolint:gosec // plain-HTTP test fixture
 		_, _ = w.Write([]byte("ok"))
 	}))
 	defer srv.Close()

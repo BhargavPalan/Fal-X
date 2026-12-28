@@ -69,7 +69,7 @@ func (w *WebSockets) Collect(ctx context.Context, in graph.Entity, sink sources.
 	evilOrigin := "https://falx-ws-origin.example"
 	for _, p := range websocketPaths {
 		if ctx.Err() != nil {
-			return nil
+			return nil //nolint:nilerr // cancellation stops websocket checks without failing the scan
 		}
 		target := origin + p
 		// 1. No authentication + attacker-controlled Origin.

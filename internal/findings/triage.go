@@ -3,6 +3,7 @@ package findings
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -62,7 +63,7 @@ func ApplyTriage(ctx context.Context, tx *sql.Tx, ref string, patch TriagePatch)
 	assignee := f.Assignee
 	notes := f.Notes
 	suppressed := f.Suppressed
-	var due *time.Time = f.DueDate
+	due := f.DueDate
 	if patch.Status != nil {
 		s := strings.ToLower(strings.TrimSpace(*patch.Status))
 		if !ValidStatus(s) {
@@ -115,7 +116,7 @@ func SetStatus(ctx context.Context, tx *sql.Tx, fingerprint, status string) erro
 	}
 	var current string
 	err := tx.QueryRowContext(ctx, `SELECT status FROM finding_triage WHERE fingerprint = $1`, fingerprint).Scan(&current)
-	if err != nil && err != sql.ErrNoRows {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	// Never override explicit operator triage decisions.

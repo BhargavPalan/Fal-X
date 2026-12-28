@@ -39,7 +39,7 @@ var ssrfCallbacks = &ssrfCallbackServer{}
 
 func (s *ssrfCallbackServer) ensure() error {
 	s.once.Do(func() {
-		ln, err := net.Listen("tcp", "0.0.0.0:0")
+		ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "0.0.0.0:0") //nolint:gosec // the callback listener must be reachable from the target being scanned
 		if err != nil {
 			s.err = err
 			return
@@ -92,7 +92,7 @@ func callbackHost(targetURL string) string {
 			port = "80"
 		}
 	}
-	conn, err := net.DialTimeout("udp", net.JoinHostPort(u.Hostname(), port), 500*time.Millisecond)
+	conn, err := (&net.Dialer{Timeout: 500 * time.Millisecond}).DialContext(context.Background(), "udp", net.JoinHostPort(u.Hostname(), port))
 	if err == nil {
 		local := conn.LocalAddr()
 		_ = conn.Close()

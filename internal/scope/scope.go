@@ -15,6 +15,7 @@ import (
 
 type cidrEntry struct{ prefix netip.Prefix }
 
+// Policy is a parsed target scope used to authorize scan destinations.
 type Policy struct {
 	domains map[string]bool
 	ips     map[netip.Addr]bool

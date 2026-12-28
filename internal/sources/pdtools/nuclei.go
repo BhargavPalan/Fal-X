@@ -114,7 +114,7 @@ func (n *Nuclei) Collect(ctx context.Context, in graph.Entity, sink sources.Sink
 	// origin once per run and keep only the first (root-most) target seen.
 	u, err := url.Parse(in.Key)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil
+		return nil //nolint:nilerr // non-HTTP entities are not nuclei targets
 	}
 	target := u.Scheme + "://" + u.Host
 	n.mu.Lock()

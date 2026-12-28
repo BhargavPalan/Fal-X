@@ -196,7 +196,7 @@ func readReplayCandidates(ctx context.Context, tx *sql.Tx) ([]candidate, error) 
 		}
 		if _, ok := parseCurlCommand(f.Reproduction); !ok {
 			// Boolean SQLi reproductions contain two curl commands separated by " ; ".
-			if !(f.Class == "sql-injection" && strings.Contains(f.Reproduction, " ; ")) {
+			if f.Class != "sql-injection" || !strings.Contains(f.Reproduction, " ; ") {
 				continue
 			}
 			parts := strings.SplitN(f.Reproduction, " ; ", 2)
@@ -333,11 +333,12 @@ func updateLifecycle(ctx context.Context, tx *sql.Tx, all []findings.Finding, ca
 	for _, t := range targets {
 		switch verdict {
 		case Confirmed:
-			if t.Status == findings.StatusFixed {
+			switch t.Status {
+			case findings.StatusFixed:
 				if err := findings.SetStatus(ctx, tx, t.Fingerprint, findings.StatusRegressed); err != nil {
 					return err
 				}
-			} else if t.Status == "" || t.Status == findings.StatusOpen {
+			case "", findings.StatusOpen:
 				if err := findings.SetStatus(ctx, tx, t.Fingerprint, findings.StatusConfirmed); err != nil {
 					return err
 				}

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"strconv"
@@ -173,7 +174,8 @@ func serviceProbe(ctx context.Context, host string, port int, payload []byte, wa
 			if err == io.EOF {
 				return serviceProbeResult{response: out.Bytes(), closed: true, elapsed: time.Since(start), ok: true}
 			}
-			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
 				return serviceProbeResult{response: out.Bytes(), elapsed: time.Since(start), ok: true}
 			}
 			return serviceProbeResult{response: out.Bytes(), closed: true, elapsed: time.Since(start), ok: true}

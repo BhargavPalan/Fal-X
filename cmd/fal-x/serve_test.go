@@ -15,7 +15,7 @@ import (
 
 func serveGET(t *testing.T, h http.Handler, method, path string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(method, path, nil)
+	req := httptest.NewRequestWithContext(context.Background(), method, path, nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
@@ -211,7 +211,7 @@ func TestServeTriageWriteBackOptIn(t *testing.T) {
 		}
 		return findings.Finding{Fingerprint: ref, Status: status}, nil
 	})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/findings/abc123/triage", strings.NewReader(`{"status":"fixed"}`))
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/findings/abc123/triage", strings.NewReader(`{"status":"fixed"}`))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -222,7 +222,7 @@ func TestServeTriageWriteBackOptIn(t *testing.T) {
 	}
 	readOnly := newAPIHandler(func(context.Context) (*graphReport, error) { return sampleReport(), nil }, "test")
 	rec = httptest.NewRecorder()
-	readOnly.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/findings/abc/triage", strings.NewReader(`{}`)))
+	readOnly.ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/findings/abc/triage", strings.NewReader(`{}`)))
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("read-only triage status = %d, want 405", rec.Code)
 	}

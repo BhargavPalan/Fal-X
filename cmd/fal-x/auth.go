@@ -248,7 +248,7 @@ func loginForm(ctx context.Context, loginURL, user, pass, userField, passField s
 	applyHeaders(getReq)
 	resp, err := client.Do(getReq)
 	if err != nil {
-		return "", "", fmt.Errorf("login: fetch %s failed: %v", u.Host, err)
+		return "", "", fmt.Errorf("login: fetch %s failed: %w", u.Host, err)
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	_ = resp.Body.Close()

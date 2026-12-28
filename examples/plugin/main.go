@@ -1,3 +1,4 @@
+// Command plugin is an example Fal-X source plugin.
 package main
 
 import (

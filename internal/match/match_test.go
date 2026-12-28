@@ -415,9 +415,6 @@ func TestRunMatchesDirectCPEAndScannerTechFormats(t *testing.T) {
 		}
 	}
 	for k := range got {
-		if strings.HasPrefix(k, "https://mixed.example.com") && len(got) > 0 {
-			// Only the versioned match should exist for mixed.example.com.
-		}
 		if strings.Contains(k, "mixed.example.com") && strings.HasPrefix(k, "https://mixed.example.com|CVE-2021-41773") &&
 			got[k].Tier == TierPossible {
 			t.Errorf("wildcard CPE produced a duplicate possible match: %+v", got[k])

@@ -109,7 +109,7 @@ func exportGitHub(ctx context.Context, scoped *store.DB, client *http.Client, re
 			payload := map[string]any{"state": desired}
 			b, _ := json.Marshal(payload)
 			endpoint := base + "/repos/" + repo + "/issues/" + link.TicketID
-			req, err := http.NewRequestWithContext(ctx, http.MethodPatch, endpoint, bytes.NewReader(b))
+			req, err := http.NewRequestWithContext(ctx, http.MethodPatch, endpoint, bytes.NewReader(b)) //nolint:gosec // GitHub API base is operator-configured
 			if err != nil {
 				return err
 			}
@@ -117,7 +117,7 @@ func exportGitHub(ctx context.Context, scoped *store.DB, client *http.Client, re
 			req.Header.Set("Accept", "application/vnd.github+json")
 			req.Header.Set("Authorization", "Bearer "+token)
 			req.Header.Set("User-Agent", "fal-x")
-			resp, err := client.Do(req)
+			resp, err := client.Do(req) //nolint:gosec // request is built from the configured GitHub endpoint
 			if err != nil {
 				return err
 			}
@@ -150,7 +150,7 @@ func exportGitHub(ctx context.Context, scoped *store.DB, client *http.Client, re
 		payload := map[string]any{"title": t.Title, "body": t.Body, "labels": t.Labels}
 		b, _ := json.Marshal(payload)
 		endpoint := base + "/repos/" + repo + "/issues"
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(b))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(b)) //nolint:gosec // GitHub API base is operator-configured
 		if err != nil {
 			return err
 		}
@@ -158,7 +158,7 @@ func exportGitHub(ctx context.Context, scoped *store.DB, client *http.Client, re
 		req.Header.Set("Accept", "application/vnd.github+json")
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("User-Agent", "fal-x")
-		resp, err := client.Do(req)
+		resp, err := client.Do(req) //nolint:gosec // request is built from the configured GitHub endpoint
 		if err != nil {
 			return err
 		}
@@ -298,7 +298,7 @@ func exportJira(ctx context.Context, scoped *store.DB, client *http.Client, proj
 			return err
 		}
 		if status < 200 || status >= 300 {
-			return fmt.Errorf("Jira returned HTTP %d: %s", status, strings.TrimSpace(string(raw)))
+			return fmt.Errorf("jira returned HTTP %d: %s", status, strings.TrimSpace(string(raw)))
 		}
 		var cr jiraCreateResponse
 		_ = json.Unmarshal(raw, &cr)

@@ -94,11 +94,12 @@ func TestEntityHostExtraction(t *testing.T) {
 	}
 	for in, want := range cases {
 		typ := graph.TypeHost
-		if strings.Contains(in, "://") {
+		switch {
+		case strings.Contains(in, "://"):
 			typ = graph.TypeURL
-		} else if strings.Contains(in, ":") {
+		case strings.Contains(in, ":"):
 			typ = graph.TypeService
-		} else if strings.HasSuffix(in, ".") || strings.Contains(in, ".") {
+		case strings.HasSuffix(in, ".") || strings.Contains(in, "."):
 			typ = graph.TypeDomain
 		}
 		if got := entityHost(typ, in); got != want {

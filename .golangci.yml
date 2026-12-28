@@ -53,6 +53,9 @@ linters:
       - path: _test\.go
         linters: [gosec]
         text: "G30[26]"
+      # The lab package is intentionally vulnerable; its findings are the fixture.
+      - path: internal/lab/
+        linters: [gosec]
 
 formatters:
   enable:

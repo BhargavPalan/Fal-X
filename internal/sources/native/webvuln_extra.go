@@ -389,7 +389,7 @@ func parseLoginForms(body []byte, page *url.URL) []loginFormSpec {
 		}
 		values := url.Values{}
 		passField, userField := "", ""
-		for _, tag := range htmlInputRe.FindAllString(string(inner), -1) {
+		for _, tag := range htmlInputRe.FindAllString(inner, -1) {
 			typ := strings.ToLower(htmlAttr(tag, "type"))
 			name := strings.TrimSpace(htmlAttr(tag, "name"))
 			val := htmlAttr(tag, "value")
@@ -436,7 +436,7 @@ func parseLoginForms(body []byte, page *url.URL) []loginFormSpec {
 		}
 		// Prefer explicitly named username/email fields when a form has several
 		// text inputs (for example a search box before the login fields).
-		for _, tag := range htmlInputRe.FindAllString(string(inner), -1) {
+		for _, tag := range htmlInputRe.FindAllString(inner, -1) {
 			typ := strings.ToLower(htmlAttr(tag, "type"))
 			name := strings.TrimSpace(htmlAttr(tag, "name"))
 			if (typ == "text" || typ == "email" || typ == "") && strings.Contains(strings.ToLower(name), "user") ||
@@ -630,7 +630,7 @@ func uploadForms(body []byte, page *url.URL) []uploadForm {
 		values := url.Values{}
 		fileField := ""
 		sensitive := false
-		for _, tag := range htmlInputRe.FindAllString(string(inner), -1) {
+		for _, tag := range htmlInputRe.FindAllString(inner, -1) {
 			typ := strings.ToLower(htmlAttr(tag, "type"))
 			name := strings.TrimSpace(htmlAttr(tag, "name"))
 			val := htmlAttr(tag, "value")

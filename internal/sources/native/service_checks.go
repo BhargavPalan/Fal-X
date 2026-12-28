@@ -78,11 +78,11 @@ var serviceChecksByPort = map[int][]string{
 func (s *ServiceChecks) Collect(ctx context.Context, in graph.Entity, sink sources.Sink) error {
 	host, portStr, err := net.SplitHostPort(in.Key)
 	if err != nil {
-		return nil
+		return nil //nolint:nilerr // non-service entities are not service-check targets
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil || port <= 0 {
-		return nil
+		return nil //nolint:nilerr // malformed service keys are skipped
 	}
 	names := s.Checks
 	if len(names) == 0 {
@@ -94,7 +94,7 @@ func (s *ServiceChecks) Collect(ctx context.Context, in graph.Entity, sink sourc
 	self := sink.Entity(graph.TypeService, in.Key, in.Key)
 	for _, name := range names {
 		if err := ctx.Err(); err != nil {
-			return nil
+			return nil //nolint:nilerr // cancellation stops service checks without failing the scan
 		}
 		var (
 			finding  string
@@ -460,7 +460,7 @@ func probeAnonymousFTP(ctx context.Context, host string, port int) (bool, string
 	}
 	_, _ = conn.Write([]byte("USER anonymous\r\n"))
 	userResp, err := r.ReadString('\n')
-	if err != nil || !(strings.HasPrefix(userResp, "230") || strings.HasPrefix(userResp, "331")) {
+	if err != nil || (!strings.HasPrefix(userResp, "230") && !strings.HasPrefix(userResp, "331")) {
 		return false, "", ""
 	}
 	_, _ = conn.Write([]byte("PASS anonymous@example.com\r\n"))
@@ -493,7 +493,7 @@ func probeGRPC(ctx context.Context, host string, port int) (bool, string, string
 		_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
 		if useTLS {
 			tc := tls.Client(conn, &tls.Config{ServerName: host, InsecureSkipVerify: true, NextProtos: []string{"h2"}}) //nolint:gosec // service fingerprint probe
-			if err := tc.Handshake(); err != nil {
+			if err := tc.HandshakeContext(ctx); err != nil {
 				return false
 			}
 			conn = tc

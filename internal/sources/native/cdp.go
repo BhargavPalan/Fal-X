@@ -135,13 +135,14 @@ func (c *cdpConn) readMessage() ([]byte, error) {
 		opcode := hdr[0] & 0x0f
 		masked := hdr[1]&0x80 != 0
 		n := uint64(hdr[1] & 0x7f)
-		if n == 126 {
+		switch n {
+		case 126:
 			var b [2]byte
 			if err := readFull(c.r, b[:]); err != nil {
 				return nil, err
 			}
 			n = uint64(binary.BigEndian.Uint16(b[:]))
-		} else if n == 127 {
+		case 127:
 			var b [8]byte
 			if err := readFull(c.r, b[:]); err != nil {
 				return nil, err
@@ -277,7 +278,11 @@ func startCDPChrome(ctx context.Context, chromePath string) (*cdpManager, error)
 			_ = cmd.Process.Kill()
 			return nil, ctx.Err()
 		}
-		resp, err := http.Get(m.base + "/json/version") //nolint:gosec // local debugging endpoint
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, m.base+"/json/version", nil)
+		if reqErr != nil {
+			break
+		}
+		resp, err := http.DefaultClient.Do(req) //nolint:gosec // local debugging endpoint
 		if err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
@@ -291,7 +296,7 @@ func startCDPChrome(ctx context.Context, chromePath string) (*cdpManager, error)
 }
 
 func freePort() (int, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		return 0, err
 	}
@@ -325,7 +330,7 @@ func (m *cdpManager) newPage(ctx context.Context, rawURL string) (*cdpConn, func
 	}
 	cleanup := func() {
 		_ = conn.Close()
-		req, _ := http.NewRequest(http.MethodGet, m.base+"/json/close/"+target.ID, nil)
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, m.base+"/json/close/"+target.ID, nil)
 		if req != nil {
 			resp, err := http.DefaultClient.Do(req)
 			if err == nil {

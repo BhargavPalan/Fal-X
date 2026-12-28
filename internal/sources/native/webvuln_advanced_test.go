@@ -46,7 +46,7 @@ func TestCacheDeceptionDetectsCachedAuthenticatedContent(t *testing.T) {
 }
 
 func TestRequestSmugglingDetectsTwoResponses(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
