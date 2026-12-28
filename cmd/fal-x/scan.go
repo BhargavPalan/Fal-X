@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/BhargavPalan/Fal-X/internal/logging"
 	"github.com/BhargavPalan/Fal-X/internal/recon"
 	"github.com/BhargavPalan/Fal-X/internal/sources"
+	"github.com/BhargavPalan/Fal-X/internal/util"
 )
 
 // runScan drives the self-driving recon engine against one or more seeds, writing
@@ -39,6 +41,7 @@ func runScan(ctx context.Context, args []string) error {
 	scopeFile := fs.String("scope-file", "", "file of scope allowlist entries, one per line")
 	rateLimit := fs.Float64("rate-limit", 0, "maximum source calls per second (0 = unlimited)")
 	concurrency := fs.Int("concurrency", 0, "parallel source workers (0 = machine-sized default)")
+	hostRateLimit := fs.Float64("per-host-rate-limit", 0, "maximum source calls per second per target host (0 = unlimited)")
 	toolTimeout := fs.Duration("tool-timeout", 2*time.Minute, "maximum runtime for each shell-out tool (0 = tool runner default)")
 	nucleiSeverity := fs.String("nuclei-severity", "medium,high,critical", "comma-separated nuclei severities")
 	nucleiTags := fs.String("nuclei-tags", "", "comma-separated nuclei tags to include")
@@ -46,20 +49,27 @@ func runScan(ctx context.Context, args []string) error {
 	fs.Var(&nucleiTemplates, "nuclei-templates", "nuclei template path or name to include (repeatable, comma-separated)")
 	var customChecks multiFlag
 	fs.Var(&customChecks, "checks", "custom check YAML/JSON file or directory (repeatable, comma-separated)")
+	var pluginPaths multiFlag
+	fs.Var(&pluginPaths, "plugin", "Go plugin source file (.so) to load (repeatable, comma-separated)")
 	dirWordlist := fs.String("wordlist", "", "extra content-discovery paths file, one path per line")
 	paramWordlist := fs.String("param-wordlist", "", "extra parameter names file, one name per line")
 	profile := fs.String("profile", "", "scan preset: quick, standard, deep or stealth")
 	proxyURL := fs.String("proxy", "", "HTTP(S)/SOCKS5 proxy URL for target requests and shell-out tools")
 	configFile := fs.String("config", "", "YAML config file with scan defaults")
+	checkpoint := fs.String("checkpoint", "", "write a resumable scan checkpoint to this file")
+	resumeScan := fs.Bool("resume", false, "resume the checkpoint at --checkpoint")
 	var auth authFlags
 	addAuthFlags(fs, &auth)
 	if err := parseFlags(fs, "fal-x scan <domain|host|url|ip|cidr|asn>... [--mode] [--depth N] [--budget N] [--org slug] [--scope value] [--profile quick|standard|deep|stealth] [--checks dir] [--config file]", args); err != nil {
 		return err
 	}
 	rtOpts, err := resolveRuntimeOptions(fs, *configFile, *profile, *proxyURL, *dirWordlist, *paramWordlist, customChecks,
-		mode, depth, budget, rateLimit, concurrency)
+		mode, depth, budget, rateLimit, hostRateLimit, concurrency)
 	if err != nil {
 		return err
+	}
+	if err := loadPlugins(pluginPaths); err != nil {
+		return logging.Runtimef("%v", err)
 	}
 
 	passiveOnly := false
@@ -78,8 +88,14 @@ func runScan(ctx context.Context, args []string) error {
 	if len(seeds) == 0 {
 		return logging.Usagef("scan needs at least one target (domain, host, URL, IP, CIDR or ASN)")
 	}
+	if *resumeScan && strings.TrimSpace(*checkpoint) == "" {
+		return logging.Usagef("--resume requires --checkpoint")
+	}
 	if *rateLimit < 0 {
 		return logging.Usagef("--rate-limit cannot be negative")
+	}
+	if *hostRateLimit < 0 {
+		return logging.Usagef("--per-host-rate-limit cannot be negative")
 	}
 	if *concurrency < 0 {
 		return logging.Usagef("--concurrency cannot be negative")
@@ -146,6 +162,10 @@ func runScan(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	env.Personas, err = auth.buildPersonas(ctx, env)
+	if err != nil {
+		return err
+	}
 	env.Throttle = sources.NewThrottle()
 	env.ToolTimeout = *toolTimeout
 	env.NucleiSeverity = *nucleiSeverity
@@ -153,16 +173,20 @@ func runScan(ctx context.Context, args []string) error {
 	env.NucleiTemplates = nucleiTemplates
 
 	started := time.Now()
+	env.ArtifactDir = filepath.Join(*outputRoot, sanitiseLabel(fs.Arg(0)), util.RunStamp(started))
 	logging.Info("scan starting: %d seed(s), mode %s", len(seeds), *mode)
 	stats, err := recon.Run(ctx, scoped, id, recon.Options{
-		Seeds:       seeds,
-		Brake:       engine.Brake{MaxDepth: *depth, Budget: *budget, MaxFanout: *fanout},
-		PassiveOnly: passiveOnly,
-		Full:        *mode == "full",
-		Env:         env,
-		Scope:       policy,
-		RateLimit:   *rateLimit,
-		Concurrency: workers,
+		Seeds:         seeds,
+		Brake:         engine.Brake{MaxDepth: *depth, Budget: *budget, MaxFanout: *fanout},
+		PassiveOnly:   passiveOnly,
+		Full:          *mode == "full",
+		Env:           env,
+		Scope:         policy,
+		RateLimit:     *rateLimit,
+		Concurrency:   workers,
+		HostRateLimit: *hostRateLimit,
+		Checkpoint:    *checkpoint,
+		Resume:        *resumeScan,
 	})
 	if err != nil {
 		return logging.Runtimef("%v", err)
@@ -174,6 +198,9 @@ func runScan(ctx context.Context, args []string) error {
 		return err
 	}
 	runMatchPass(ctx, scoped, id)
+	if err := recordFindingSnapshot(ctx, scoped); err != nil {
+		logging.Warn("snapshot: %v", err)
+	}
 
 	scopeText := strings.Join(scopeValues, ",")
 	if scopeText == "" {

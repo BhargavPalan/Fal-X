@@ -21,6 +21,7 @@ type fileConfig struct {
 	Depth         *int     `yaml:"depth"`
 	Budget        *int     `yaml:"budget"`
 	RateLimit     *float64 `yaml:"rate_limit"`
+	HostRateLimit *float64 `yaml:"per_host_rate_limit"`
 	Concurrency   *int     `yaml:"concurrency"`
 	Checks        []string `yaml:"checks"`
 	Wordlist      string   `yaml:"wordlist"`
@@ -74,7 +75,7 @@ type resolvedOptions struct {
 // then --profile presets for still-unset settings, loads custom wordlists and
 // validates/sets the proxy environment for target-facing clients and tools.
 func resolveRuntimeOptions(fs *flag.FlagSet, cfgPath, profile, proxy, wordlist, paramWordlist string, checks []string,
-	mode *string, depth, budget *int, rateLimit *float64, concurrency *int) (resolvedOptions, error) {
+	mode *string, depth, budget *int, rateLimit, hostRateLimit *float64, concurrency *int) (resolvedOptions, error) {
 	var out resolvedOptions
 	explicit := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
@@ -98,6 +99,10 @@ func resolveRuntimeOptions(fs *flag.FlagSet, cfgPath, profile, proxy, wordlist, 
 	if !explicit["rate-limit"] && cfg.RateLimit != nil {
 		*rateLimit = *cfg.RateLimit
 		configSet["rate-limit"] = true
+	}
+	if !explicit["per-host-rate-limit"] && cfg.HostRateLimit != nil {
+		*hostRateLimit = *cfg.HostRateLimit
+		configSet["per-host-rate-limit"] = true
 	}
 	if !explicit["concurrency"] && cfg.Concurrency != nil {
 		*concurrency = *cfg.Concurrency

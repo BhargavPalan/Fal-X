@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -137,6 +138,13 @@ func (w *WebVuln) Collect(ctx context.Context, in graph.Entity, sink sources.Sin
 	w.analyzeJWTs(ctx, baseBody, sink, self)
 	w.checkDeserializationMarkers(in.Key, baseBody, sink, self)
 	w.checkExcessiveDataExposure(in.Key, baseType, baseBody, baseStatus, sink, self)
+	w.checkWSDL(ctx, u, sink, self)
+	w.checkCacheDeception(ctx, u, baseBody, baseStatus, sink, self)
+	// CL/TE ambiguity alone is indistinguishable from pipelining on a direct
+	// server, so this high-risk probe is explicit opt-in only.
+	if strings.TrimSpace(os.Getenv("FALX_SMUGGLING")) == "1" {
+		w.checkRequestSmuggling(ctx, u, sink, self)
+	}
 	if baseStatus >= 200 && baseStatus < 300 {
 		w.checkJWTTamper(ctx, u, baseBody, baseStatus, sink, self)
 	}

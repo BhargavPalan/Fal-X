@@ -2,6 +2,7 @@ package native
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"io"
@@ -44,16 +45,24 @@ func (s *ServiceChecks) Available(sources.Env) bool { return true }
 
 var serviceChecksByPort = map[int][]string{
 	21:    {"ftp"},
+	80:    {"soap"},
+	161:   {"snmp"},
+	443:   {"soap-tls"},
 	2375:  {"docker"},
 	2376:  {"docker-tls"},
 	2379:  {"etcd"},
 	3000:  {"grafana"},
+	5000:  {"registry"},
 	4646:  {"nomad"},
 	5984:  {"couchdb"},
 	6379:  {"redis"},
-	8080:  {"jenkins"},
+	8000:  {"soap"},
+	8080:  {"jenkins", "soap"},
+	8081:  {"soap"},
 	8200:  {"vault"},
+	8443:  {"kubernetes-tls", "soap-tls"},
 	8500:  {"consul"},
+	8888:  {"soap"},
 	9000:  {"minio"},
 	9090:  {"prometheus"},
 	9200:  {"elasticsearch"},
@@ -61,8 +70,8 @@ var serviceChecksByPort = map[int][]string{
 	15672: {"rabbitmq"},
 	16443: {"kubernetes-tls"},
 	10250: {"kubelet-tls"},
+	50051: {"grpc"},
 	6443:  {"kubernetes-tls"},
-	8443:  {"kubernetes-tls"},
 }
 
 // Collect probes the service with the checks selected for its port (or Checks).
@@ -137,9 +146,27 @@ func (s *ServiceChecks) Collect(ctx context.Context, in graph.Entity, sink sourc
 		case "couchdb":
 			ok, evidence, repro = probeCouchDB(ctx, host, port)
 			finding, exposure = "high exposed-couchdb", "exposed_couchdb"
+		case "registry":
+			ok, evidence, repro = probeDockerRegistry(ctx, host, port)
+			finding, exposure = "high exposed-docker-registry", "exposed_docker_registry"
+		case "grafana":
+			ok, evidence, repro = probeGrafana(ctx, host, port)
+			finding, exposure = "high exposed-grafana-admin", "exposed_grafana"
+		case "minio":
+			ok, evidence, repro = probeMinIO(ctx, host, port)
+			finding, exposure = "high exposed-minio", "exposed_minio"
 		case "ftp":
 			ok, evidence, repro = probeAnonymousFTP(ctx, host, port)
 			finding, exposure = "high anonymous-ftp", "anonymous_ftp"
+		case "grpc":
+			ok, evidence, repro = probeGRPC(ctx, host, port)
+			finding, exposure = "medium exposed-grpc-service", "exposed_grpc"
+		case "snmp":
+			ok, evidence, repro = probeSNMP(ctx, host, port)
+			finding, exposure = "high snmp-public-community", "snmp_public"
+		case "soap", "soap-tls":
+			ok, evidence, repro = probeSOAP(ctx, host, port, name == "soap-tls")
+			finding, exposure = "low exposed-wsdl", "exposed_wsdl"
 		default:
 			continue
 		}
@@ -384,6 +411,41 @@ func probeCouchDB(ctx context.Context, host string, port int) (bool, string, str
 	return false, "", ""
 }
 
+func probeDockerRegistry(ctx context.Context, host string, port int) (bool, string, string) {
+	base := "http://" + net.JoinHostPort(host, strconv.Itoa(port))
+	body, status, _, ok := svcGet(ctx, base+"/v2/_catalog", nil)
+	if ok && status == http.StatusOK && strings.Contains(string(body), `"repositories"`) {
+		return true, "GET /v2/_catalog returned the registry repository listing without authentication", "curl -sSk " + base + "/v2/_catalog"
+	}
+	return false, "", ""
+}
+
+func probeGrafana(ctx context.Context, host string, port int) (bool, string, string) {
+	base := "http://" + net.JoinHostPort(host, strconv.Itoa(port))
+	body, status, _, ok := svcGet(ctx, base+"/api/admin/settings", nil)
+	if !ok || status != http.StatusOK {
+		return false, "", ""
+	}
+	lower := strings.ToLower(string(body))
+	if strings.Contains(lower, `"auth")`) || strings.Contains(lower, `"basic"`) || strings.Contains(lower, `"database"`) {
+		return true, "GET /api/admin/settings returned Grafana admin settings without authentication", "curl -sSk " + base + "/api/admin/settings"
+	}
+	return false, "", ""
+}
+
+func probeMinIO(ctx context.Context, host string, port int) (bool, string, string) {
+	base := "http://" + net.JoinHostPort(host, strconv.Itoa(port))
+	body, status, _, ok := svcGet(ctx, base+"/", nil)
+	if !ok || status != http.StatusOK {
+		return false, "", ""
+	}
+	lower := strings.ToLower(string(body))
+	if strings.Contains(lower, "<listbucketresult") || (strings.Contains(lower, "<name>") && strings.Contains(lower, "<key>")) {
+		return true, "GET / returned an anonymous MinIO/S3 bucket listing", "curl -sSk " + base + "/"
+	}
+	return false, "", ""
+}
+
 func probeAnonymousFTP(ctx context.Context, host string, port int) (bool, string, string) {
 	conn, ok := dialService(ctx, host, port)
 	if !ok {
@@ -417,4 +479,104 @@ func dialService(ctx context.Context, host string, port int) (net.Conn, bool) {
 		return nil, false
 	}
 	return conn, true
+}
+
+func probeGRPC(ctx context.Context, host string, port int) (bool, string, string) {
+	preface := []byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00")
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	try := func(useTLS bool) bool {
+		conn, ok := dialService(ctx, host, port)
+		if !ok {
+			return false
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
+		if useTLS {
+			tc := tls.Client(conn, &tls.Config{ServerName: host, InsecureSkipVerify: true, NextProtos: []string{"h2"}}) //nolint:gosec // service fingerprint probe
+			if err := tc.Handshake(); err != nil {
+				return false
+			}
+			conn = tc
+		}
+		if _, err := conn.Write(preface); err != nil {
+			return false
+		}
+		hdr := make([]byte, 9)
+		if _, err := io.ReadFull(conn, hdr); err != nil {
+			return false
+		}
+		length := int(hdr[0])<<16 | int(hdr[1])<<8 | int(hdr[2])
+		// Frame type 0x04 is SETTINGS; a server that speaks HTTP/2 answers the
+		// client preface with its own SETTINGS frame.
+		return hdr[3] == 0x04 && length <= 1<<20
+	}
+	tlsMode := false
+	if !try(false) {
+		if !try(true) {
+			return false, "", ""
+		}
+		tlsMode = true
+	}
+	repro := "printf 'PRI * HTTP/2.0\\r\\n\\r\\nSM\\r\\n\\r\\n' | nc " + host + " " + strconv.Itoa(port)
+	if tlsMode {
+		repro = "openssl s_client -alpn h2 -connect " + addr + " </dev/null"
+	}
+	return true, "HTTP/2 SETTINGS frame received after the client connection preface (gRPC/HTTP2 service reachable)", repro
+}
+
+func probeSNMP(ctx context.Context, host string, port int) (bool, string, string) {
+	// BER-encoded SNMPv1 GetRequest for 1.3.6.1.2.1.1.1.0 (sysDescr.0) with the
+	// default "public" community string.
+	packet := []byte{
+		0x30, 0x26,
+		0x02, 0x01, 0x00,
+		0x04, 0x06, 'p', 'u', 'b', 'l', 'i', 'c',
+		0xa0, 0x19,
+		0x02, 0x01, 0x01,
+		0x02, 0x01, 0x00,
+		0x02, 0x01, 0x00,
+		0x30, 0x0e,
+		0x30, 0x0c,
+		0x06, 0x08, 0x2b, 0x06, 0x01, 0x02, 0x01, 0x01, 0x01, 0x00,
+		0x05, 0x00,
+	}
+	d := net.Dialer{Timeout: 3 * time.Second}
+	conn, err := d.DialContext(ctx, "udp", net.JoinHostPort(host, strconv.Itoa(port)))
+	if err != nil {
+		return false, "", ""
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err := conn.Write(packet); err != nil {
+		return false, "", ""
+	}
+	buf := make([]byte, 2048)
+	n, err := conn.Read(buf)
+	if err != nil || n < 20 || buf[0] != 0x30 {
+		return false, "", ""
+	}
+	resp := buf[:n]
+	if !bytes.Contains(resp, []byte("public")) && !bytes.Contains(resp, []byte{0x04, 0x06, 'p', 'u', 'b', 'l', 'i', 'c'}) {
+		return false, "", ""
+	}
+	return true, "SNMP agent answered a sysDescr.0 GetRequest with community \"public\"", "snmpwalk -v1 -c public " + host + " 1.3.6.1.2.1.1.1.0"
+}
+
+func probeSOAP(ctx context.Context, host string, port int, tlsMode bool) (bool, string, string) {
+	scheme := "http"
+	if tlsMode {
+		scheme = "https"
+	}
+	base := scheme + "://" + net.JoinHostPort(host, strconv.Itoa(port))
+	for _, p := range []string{"/?wsdl", "/wsdl", "/service?wsdl", "/soap?wsdl", "/webservice?wsdl"} {
+		body, status, _, ok := svcGet(ctx, base+p, nil)
+		if !ok || status != http.StatusOK {
+			continue
+		}
+		lower := strings.ToLower(string(body))
+		if strings.Contains(lower, "definitions") && strings.Contains(lower, "wsdl") {
+			return true, "WSDL definitions document served at " + base + p, "curl -sSk '" + base + p + "'"
+		}
+	}
+	return false, "", ""
 }

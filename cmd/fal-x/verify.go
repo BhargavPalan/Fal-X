@@ -43,6 +43,9 @@ func runVerify(ctx context.Context, args []string) error {
 	if err != nil {
 		return logging.Runtimef("%v", err)
 	}
+	if err := recordFindingSnapshot(ctx, scoped); err != nil {
+		logging.Warn("snapshot: %v", err)
+	}
 	logging.Ok("verification complete: %d confirmed, %d refuted, %d inconclusive",
 		sum.Confirmed, sum.Refuted, sum.Inconclusive)
 	return nil

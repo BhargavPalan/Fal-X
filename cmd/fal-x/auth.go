@@ -32,6 +32,8 @@ type authFlags struct {
 	loginURL2 string
 	user2     string
 	pass2     string
+
+	personas multiFlag
 }
 
 func addAuthFlags(fs *flag.FlagSet, o *authFlags) {
@@ -45,9 +47,43 @@ func addAuthFlags(fs *flag.FlagSet, o *authFlags) {
 	fs.StringVar(&o.loginURL2, "login-url-2", "", "optional second user's login URL for differential IDOR checks")
 	fs.StringVar(&o.user2, "login-user-2", "", "username for --login-url-2 (default $FALX_LOGIN_USER2)")
 	fs.StringVar(&o.pass2, "login-pass-2", "", "password for --login-url-2 (default $FALX_LOGIN_PASS2)")
+	fs.Var(&o.personas, "persona", "named session for authorization-matrix checks: name=loginURL,username,password (repeatable; names admin/user are compared)")
 }
 
-// buildSecondary logs in an optional second user for differential IDOR checks.
+// buildPersonas logs in the named sessions used by authorization-matrix checks.
+// Each value is name=loginURL,username,password. Names are used as roles, so an
+// "admin" persona is compared against non-admin personas.
+func (o *authFlags) buildPersonas(ctx context.Context, env sources.Env) ([]sources.Persona, error) {
+	var out []sources.Persona
+	for _, raw := range o.personas {
+		name, rest, ok := strings.Cut(raw, "=")
+		name = strings.ToLower(strings.TrimSpace(name))
+		if !ok || name == "" {
+			return nil, logging.Usagef("invalid --persona %q: expected name=loginURL,username,password", raw)
+		}
+		parts := strings.SplitN(rest, ",", 3)
+		if len(parts) != 3 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" || parts[2] == "" {
+			return nil, logging.Usagef("invalid --persona %q: expected name=loginURL,username,password", raw)
+		}
+		loginURL := strings.TrimSpace(parts[0])
+		user := strings.TrimSpace(parts[1])
+		pass := parts[2]
+		base := &sources.Auth{Headers: map[string]string{}}
+		cookies, token, err := loginForm(ctx, loginURL, user, pass, o.userField, o.passField, base)
+		if err != nil {
+			return nil, logging.Runtimef("persona %s login: %v", name, err)
+		}
+		headers := map[string]string{}
+		if cookies != "" {
+			headers["Cookie"] = cookies
+		}
+		if token != "" {
+			headers["Authorization"] = "Bearer " + token
+		}
+		out = append(out, sources.Persona{Name: name, Auth: &sources.Auth{Headers: headers}})
+	}
+	return out, nil
+}
 func (o *authFlags) buildSecondary(ctx context.Context, env sources.Env) (*sources.Auth, error) {
 	if strings.TrimSpace(o.loginURL2) == "" {
 		return nil, nil

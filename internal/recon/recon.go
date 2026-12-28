@@ -21,6 +21,7 @@ import (
 	"github.com/BhargavPalan/Fal-X/internal/sources/pdtools"
 	"github.com/BhargavPalan/Fal-X/internal/sources/premium"
 	"github.com/BhargavPalan/Fal-X/internal/store"
+	"github.com/BhargavPalan/Fal-X/pkg/falx"
 )
 
 // DefaultRegistry registers the available sources, in the order they should run.
@@ -77,6 +78,8 @@ func DefaultRegistry() *sources.Registry {
 	reg.Register(native.NewParamFuzz())    // url -> hidden query parameters discovered by response diffing (heavy)
 	reg.Register(native.NewWebVuln())      // url -> active XSS/SQLi/redirect/traversal/CSRF checks (heavy)
 	reg.Register(native.NewWebSockets())   // url -> WebSocket handshake auth/origin checks once per origin (heavy)
+	reg.Register(native.NewBrowser())      // url -> headless Chrome DOM XSS checks (heavy, skipped without Chrome)
+	reg.Register(native.NewAuthMatrix())   // url -> admin-vs-user authorization matrix when --persona is set (heavy)
 	reg.Register(native.NewURLParams())    // url -> query parameters (inventory)
 	reg.Register(native.NewBypass403())    // url -> access-control bypass findings (heavy)
 	reg.Register(native.NewJSAnalysis())   // url -> JS endpoints, exposed source maps (heavy)
@@ -114,6 +117,10 @@ func DefaultRegistry() *sources.Registry {
 	reg.Register(premium.NewZoomEye())        // domain -> subdomains (keyed)
 	reg.Register(premium.NewGitHub())         // domain -> repositories via code search (keyed)
 	reg.Register(premium.NewHunter())         // domain -> emails, people (keyed)
+	// Third-party Go plugins registered through pkg/falx.
+	for _, source := range falx.Sources() {
+		reg.Register(source)
+	}
 	return reg
 }
 
@@ -131,6 +138,11 @@ type Options struct {
 	RateLimit float64
 	// Concurrency is the number of parallel source workers; zero or one is serial.
 	Concurrency int
+	// HostRateLimit caps source calls per second per target host; zero is unlimited.
+	HostRateLimit float64
+	// Checkpoint path and resume flag.
+	Checkpoint string
+	Resume     bool
 }
 
 // Run builds the engine, drives it against the seeds, then correlates the graph. db
@@ -141,15 +153,18 @@ func Run(ctx context.Context, db *store.DB, orgID int64, o Options) (engine.Stat
 		return engine.Stats{}, fmt.Errorf("recon: full mode runs active vulnerability checks and requires an explicit scope")
 	}
 	e := &engine.Engine{
-		Reg:         DefaultRegistry(),
-		Committer:   engine.NewDBCommitter(db, orgID, 0),
-		Brake:       o.Brake,
-		Env:         o.Env,
-		PassiveOnly: o.PassiveOnly,
-		Full:        o.Full,
-		Scope:       o.Scope,
-		RateLimit:   o.RateLimit,
-		Concurrency: o.Concurrency,
+		Reg:            DefaultRegistry(),
+		Committer:      engine.NewDBCommitter(db, orgID, 0),
+		Brake:          o.Brake,
+		Env:            o.Env,
+		PassiveOnly:    o.PassiveOnly,
+		Full:           o.Full,
+		Scope:          o.Scope,
+		RateLimit:      o.RateLimit,
+		Concurrency:    o.Concurrency,
+		HostRateLimit:  o.HostRateLimit,
+		CheckpointPath: o.Checkpoint,
+		Resume:         o.Resume,
 	}
 	stats, err := e.Run(ctx, o.Seeds)
 	if err != nil {

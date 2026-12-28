@@ -1,0 +1,27 @@
+stages:
+  - security
+
+fal-x-scan:
+  stage: security
+  image: golang:1.27
+  services:
+    - name: postgres:16
+      alias: postgres
+  variables:
+    POSTGRES_USER: falx
+    POSTGRES_PASSWORD: falx
+    POSTGRES_DB: falx
+    FALX_DSN: postgres://falx:falx@postgres:5432/falx?sslmode=disable
+    FALX_ORG: gitlab-ci
+  script:
+    - go build -o fal-x ./cmd/fal-x
+    - ./fal-x migrate up
+    - ./fal-x scan "$TARGET_URL" --quiet
+    - ./fal-x report --format sarif --out falx.sarif
+    - ./fal-x gate --fail-on critical,high --baseline falx-baseline.json
+  artifacts:
+    when: always
+    paths:
+      - falx.sarif
+      - output/
+    expire_in: 30 days

@@ -55,6 +55,9 @@ type Env struct {
 	Auth *Auth
 	// Auth2 is an optional second user's session for differential IDOR checks.
 	Auth2 *Auth
+	// Personas are optional named sessions for authorization-matrix tests
+	// (for example admin and ordinary user).
+	Personas []Persona
 	// Throttle adapts request pacing to target pressure (429/503 or slow
 	// responses). Nil disables adaptive pacing.
 	Throttle *Throttle
@@ -76,6 +79,9 @@ type Env struct {
 	DirWordlist []string
 	// ParamWordlist adds custom parameter names for hidden-parameter discovery.
 	ParamWordlist []string
+	// ArtifactDir is the run-specific directory where active checks may save
+	// screenshots and other binary evidence.
+	ArtifactDir string
 }
 
 // ctxKey is the unexported type for this package's context values.

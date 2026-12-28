@@ -292,5 +292,47 @@ func (w *WebVuln) probePostForms(ctx context.Context, page *url.URL, baseBody []
 		if xmlPathRe.MatchString(form.action) {
 			w.checkXXEAction(ctx, form.action, sink, self)
 		}
+		if i < 2 {
+			w.checkMassAssignment(ctx, page, form, baseBody, sink, self)
+		}
+	}
+}
+
+// checkMassAssignment adds privileged-looking fields to a safe POST form with a
+// unique marker and reports when the marker persists in a later read of the page
+// or action, proving the extra properties were accepted.
+func (w *WebVuln) checkMassAssignment(ctx context.Context, page *url.URL, form postForm, baseBody []byte, sink sources.Sink, self graph.Ref) {
+	if !w.extraOnce("mass-assign:" + form.action) {
+		return
+	}
+	marker := "falxma" + randomNonce()[:10]
+	extras := []string{"role", "is_admin", "admin", "verified", "permissions", "owner_id"}
+	vals := cloneValues(form.values)
+	for _, k := range extras {
+		if _, exists := vals[k]; !exists {
+			vals.Set(k, marker)
+		}
+	}
+	body, status, _, _, ok := w.post(ctx, form.action, vals)
+	if !ok || status == 0 || status >= 500 {
+		return
+	}
+	if strings.Contains(string(body), marker) && !strings.Contains(string(baseBody), marker) {
+		recordWebFinding(sink, self, "medium mass-assignment "+strings.Join(extras, ","), "mass_assignment",
+			"POST accepted extra privileged fields and echoed the unique marker",
+			"curl -sSk -X POST -d '"+vals.Encode()+"' '"+form.action+"'", 0.75)
+		return
+	}
+	for _, target := range []string{page.String(), form.action} {
+		got, st, ct, ok := w.get(ctx, target)
+		if !ok || st < 200 || st >= 400 || (ct != "" && !isHTML(ct) && !strings.Contains(ct, "json")) {
+			continue
+		}
+		if strings.Contains(string(got), marker) && !strings.Contains(string(baseBody), marker) {
+			recordWebFinding(sink, self, "medium mass-assignment "+strings.Join(extras, ","), "mass_assignment",
+				"privileged fields submitted to "+form.action+" persisted and appeared on re-fetch of "+target,
+				"curl -sSk -X POST -d '"+vals.Encode()+"' '"+form.action+"' ; curl -sSk '"+target+"'", 0.8)
+			return
+		}
 	}
 }

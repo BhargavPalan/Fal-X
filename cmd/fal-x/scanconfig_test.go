@@ -17,7 +17,7 @@ func TestResolveRuntimeOptionsProfilesConfigAndWordlists(t *testing.T) {
 	if err := os.WriteFile(paramPath, []byte("page\nfilter\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(cfgPath, []byte("depth: 4\nchecks:\n  - "+filepath.ToSlash(dir)+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(cfgPath, []byte("depth: 4\nper_host_rate_limit: 3\nchecks:\n  - "+filepath.ToSlash(dir)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -28,6 +28,7 @@ func TestResolveRuntimeOptionsProfilesConfigAndWordlists(t *testing.T) {
 	depth := fs.Int("depth", 2, "")
 	budget := fs.Int("budget", 2000, "")
 	rate := fs.Float64("rate-limit", 0, "")
+	hostRate := fs.Float64("per-host-rate-limit", 0, "")
 	workers := fs.Int("concurrency", 0, "")
 	proxy := fs.String("proxy", "", "")
 	wordlist := fs.String("wordlist", "", "")
@@ -39,7 +40,7 @@ func TestResolveRuntimeOptionsProfilesConfigAndWordlists(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt, err := resolveRuntimeOptions(fs, *configFile, *profile, *proxy, *wordlist, *paramWordlist, checks,
-		mode, depth, budget, rate, workers)
+		mode, depth, budget, rate, hostRate, workers)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,6 +49,9 @@ func TestResolveRuntimeOptionsProfilesConfigAndWordlists(t *testing.T) {
 	}
 	if *depth != 4 {
 		t.Errorf("config depth should override profile preset, got %d", *depth)
+	}
+	if *hostRate != 3 {
+		t.Errorf("config per-host rate = %v, want 3", *hostRate)
 	}
 	if len(rt.CheckDirs) != 1 || len(rt.DirWordlist) != 3 || len(rt.ParamWords) != 2 {
 		t.Errorf("resolved options = %+v", rt)
@@ -63,6 +67,7 @@ func TestResolveRuntimeOptionsProfilesConfigAndWordlists(t *testing.T) {
 	depth2 := fs2.Int("depth", 2, "")
 	budget2 := fs2.Int("budget", 2000, "")
 	rate2 := fs2.Float64("rate-limit", 0, "")
+	hostRate2 := fs2.Float64("per-host-rate-limit", 0, "")
 	workers2 := fs2.Int("concurrency", 0, "")
 	proxy2 := fs2.String("proxy", "", "")
 	wordlist2 := fs2.String("wordlist", "", "")
@@ -74,7 +79,7 @@ func TestResolveRuntimeOptionsProfilesConfigAndWordlists(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := resolveRuntimeOptions(fs2, *configFile2, *profile2, *proxy2, *wordlist2, *paramWordlist2, checks2,
-		mode2, depth2, budget2, rate2, workers2); err != nil {
+		mode2, depth2, budget2, rate2, hostRate2, workers2); err != nil {
 		t.Fatal(err)
 	}
 	if *mode2 != "active" || *rate2 != 2 || *workers2 != 4 {
@@ -86,6 +91,7 @@ func TestResolveRuntimeOptionsProfilesConfigAndWordlists(t *testing.T) {
 	depth3 := fs3.Int("depth", 2, "")
 	budget3 := fs3.Int("budget", 2000, "")
 	rate3 := fs3.Float64("rate-limit", 0, "")
+	hostRate3 := fs3.Float64("per-host-rate-limit", 0, "")
 	workers3 := fs3.Int("concurrency", 0, "")
 	proxy3 := fs3.String("proxy", "", "")
 	wordlist3 := fs3.String("wordlist", "", "")
@@ -97,7 +103,7 @@ func TestResolveRuntimeOptionsProfilesConfigAndWordlists(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := resolveRuntimeOptions(fs3, *configFile3, *profile3, *proxy3, *wordlist3, *paramWordlist3, checks3,
-		mode3, depth3, budget3, rate3, workers3); err == nil {
+		mode3, depth3, budget3, rate3, hostRate3, workers3); err == nil {
 		t.Error("unknown profile should fail")
 	}
 }

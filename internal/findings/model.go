@@ -44,6 +44,7 @@ type Finding struct {
 	Class       string   `json:"class,omitempty"`
 	CWE         []string `json:"cwe,omitempty"`
 	OWASP       string   `json:"owasp,omitempty"`
+	Compliance  []string `json:"compliance,omitempty"`
 	CVSS        float64  `json:"cvss_estimate,omitempty"`
 	Confidence  string   `json:"confidence"`
 	Impact      string   `json:"impact,omitempty"`
@@ -52,6 +53,7 @@ type Finding struct {
 
 	Evidence     []string         `json:"evidence,omitempty"`
 	Reproduction string           `json:"reproduction,omitempty"`
+	Screenshots  []string         `json:"screenshots,omitempty"`
 	RawEvidence  []EvidenceRecord `json:"raw_evidence,omitempty"`
 	Verification []string         `json:"verification,omitempty"`
 
@@ -175,13 +177,14 @@ func List(ctx context.Context, tx *sql.Tx) ([]Finding, error) {
 
 	evidenceByAsset := map[string][]string{}
 	reproByAsset := map[string][]string{}
+	screenshotByAsset := map[string][]string{}
 	rawByAsset := map[string][]EvidenceRecord{}
 	verifyByAsset := map[string][]string{}
 	metaByAsset := map[string][]string{}
 	frows, err := tx.QueryContext(ctx, `
 		SELECT e.key, f.key, f.value, f.last_seen_at
 		FROM entity_fact f JOIN entity e ON e.id = f.entity_id
-		WHERE f.key IN ('evidence', 'reproduction', 'evidence_json', 'verification', 'custom_meta')
+		WHERE f.key IN ('evidence', 'reproduction', 'evidence_json', 'verification', 'custom_meta', 'screenshot')
 		ORDER BY e.key, f.key, f.value`)
 	if err != nil {
 		return nil, err
@@ -207,6 +210,8 @@ func List(ctx context.Context, tx *sql.Tx) ([]Finding, error) {
 			verifyByAsset[asset] = append(verifyByAsset[asset], value)
 		case "custom_meta":
 			metaByAsset[asset] = append(metaByAsset[asset], value)
+		case "screenshot":
+			screenshotByAsset[asset] = append(screenshotByAsset[asset], value)
 		}
 	}
 	if err := frows.Close(); err != nil {
@@ -263,6 +268,7 @@ func List(ctx context.Context, tx *sql.Tx) ([]Finding, error) {
 			Class:       meta.Class,
 			CWE:         meta.CWE,
 			OWASP:       meta.OWASP,
+			Compliance:  complianceFor(meta.Class, meta.OWASP, meta.CWE),
 			CVSS:        meta.CVSS,
 			Impact:      meta.Impact,
 			Remediation: meta.Remediation,
@@ -288,6 +294,9 @@ func List(ctx context.Context, tx *sql.Tx) ([]Finding, error) {
 			}
 		}
 		f.Verification = append(f.Verification, verifyByAsset[r.asset]...)
+		if shots := screenshotByAsset[r.asset]; len(shots) > 0 {
+			f.Screenshots = append([]string(nil), shots...)
+		}
 		if tr, ok := triage[fp]; ok {
 			f.Status = tr.Status
 			f.Assignee = tr.Assignee

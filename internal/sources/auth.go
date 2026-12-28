@@ -25,6 +25,13 @@ func IsLogoutURL(raw string) bool {
 // Auth is the handful of request headers an authenticated scan carries: session
 // cookies, an Authorization token, or any other header the target needs. It is
 // applied only to target-facing probes, never to third-party intelligence APIs.
+// Persona is a named session used to compare authorization decisions across
+// roles in the authorization matrix checks.
+type Persona struct {
+	Name string
+	Auth *Auth
+}
+
 type Auth struct {
 	Headers map[string]string
 

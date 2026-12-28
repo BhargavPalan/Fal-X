@@ -27,10 +27,10 @@ func runFindings(ctx context.Context, args []string) error {
 	action := "list"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		switch args[0] {
-		case "list", "show", "triage", "chains", "export", "stats", "evidence":
+		case "list", "show", "triage", "chains", "export", "stats", "evidence", "trends", "simulate", "playbook":
 			action, args = args[0], args[1:]
 		default:
-			return logging.Usagef("unknown findings action %q (expected list, show, triage, chains, export, stats or evidence)", args[0])
+			return logging.Usagef("unknown findings action %q (expected list, show, triage, chains, export, stats, evidence, trends, simulate or playbook)", args[0])
 		}
 	}
 	switch action {
@@ -48,8 +48,190 @@ func runFindings(ctx context.Context, args []string) error {
 		return runFindingsStats(ctx, args)
 	case "evidence":
 		return runFindingsEvidence(ctx, args)
+	case "trends":
+		return runFindingsTrends(ctx, args)
+	case "simulate":
+		return runFindingsSimulate(ctx, args)
+	case "playbook":
+		return runFindingsPlaybook(args)
 	}
 	return nil
+}
+
+func runFindingsSimulate(ctx context.Context, args []string) error {
+	fs := flagSet("findings simulate")
+	dsn := fs.String("dsn", "", "Postgres connection string (default $FALX_DSN)")
+	org := fs.String("org", "", "organization slug (default $FALX_ORG, then \"default\")")
+	asJSON := fs.Bool("json", false, "machine-readable output")
+	if err := parseFlags(fs, "fal-x findings simulate <fingerprint>... [--json]", args); err != nil {
+		return err
+	}
+	if fs.NArg() == 0 {
+		return logging.Usagef("findings simulate needs one or more finding fingerprints or prefixes")
+	}
+	db, scoped, err := openFindingsScope(ctx, *dsn, *org)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var all []findings.Finding
+	if err := scoped.InTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		all, err = findings.List(ctx, tx)
+		return err
+	}); err != nil {
+		return logging.Runtimef("%v", err)
+	}
+	fixed := map[string]bool{}
+	for _, arg := range fs.Args() {
+		matched := false
+		for _, f := range all {
+			if f.Fingerprint == arg || strings.HasPrefix(f.Fingerprint, arg) {
+				fixed[f.Fingerprint] = true
+				matched = true
+			}
+		}
+		if !matched {
+			return logging.Usagef("finding %q not found", arg)
+		}
+	}
+	before, after := findings.SimulateFix(all, fixed)
+	broken := 0
+	afterIDs := map[string]bool{}
+	for _, c := range after {
+		afterIDs[c.ID] = true
+	}
+	for _, c := range before {
+		if !afterIDs[c.ID] {
+			broken++
+		}
+	}
+	if *asJSON {
+		b, err := json.MarshalIndent(map[string]any{
+			"fixed": fixed, "chains_before": before, "chains_after": after, "chains_broken": broken,
+		}, "", "  ")
+		if err != nil {
+			return logging.Runtimef("%v", err)
+		}
+		_, err = os.Stdout.Write(append(b, '\n'))
+		return err
+	}
+	fmt.Printf("fixing %d finding(s) breaks %d of %d attack chain(s); %d remain\n",
+		len(fixed), broken, len(before), len(after))
+	for _, c := range after {
+		fmt.Printf("remaining: %s (%s, %s)\n", c.Title, c.Severity, c.Host)
+	}
+	return nil
+}
+
+func runFindingsPlaybook(args []string) error {
+	fs := flagSet("findings playbook")
+	if err := parseFlags(fs, "fal-x findings playbook <class>", args); err != nil {
+		return err
+	}
+	if fs.NArg() == 0 {
+		classes := findings.PlaybookClasses()
+		sort.Strings(classes)
+		fmt.Println("available finding classes:")
+		for _, c := range classes {
+			fmt.Println("  " + c)
+		}
+		return nil
+	}
+	if fs.NArg() != 1 {
+		return logging.Usagef("findings playbook takes at most one class")
+	}
+	m, ok := findings.Playbook(fs.Arg(0))
+	if !ok {
+		return logging.Usagef("no playbook for class %q (run 'fal-x findings playbook' to list classes)", fs.Arg(0))
+	}
+	fmt.Printf("# %s\n\n", m.Class)
+	fmt.Printf("- CWE: %s\n- OWASP: %s\n", strings.Join(m.CWE, ", "), m.OWASP)
+	if m.CVSS > 0 {
+		fmt.Printf("- Reference CVSS: %.1f\n", m.CVSS)
+	}
+	fmt.Printf("\n## Impact\n\n%s\n", m.Impact)
+	fmt.Printf("\n## Remediation\n\n%s\n", m.Remediation)
+	if len(m.References) > 0 {
+		fmt.Println("\n## References")
+		for _, r := range m.References {
+			fmt.Println("- " + r)
+		}
+	}
+	return nil
+}
+
+// recordFindingSnapshot records a historical trend point for the current
+// tenant. It is best-effort when called from scan/monitor.
+func recordFindingSnapshot(ctx context.Context, scoped *store.DB) error {
+	return scoped.InTx(ctx, func(tx *sql.Tx) error {
+		all, err := findings.List(ctx, tx)
+		if err != nil {
+			return err
+		}
+		return findings.SaveSnapshot(ctx, tx, time.Now().UTC(), all, findings.BuildChains(all))
+	})
+}
+
+func runFindingsTrends(ctx context.Context, args []string) error {
+	fs := flagSet("findings trends")
+	dsn := fs.String("dsn", "", "Postgres connection string (default $FALX_DSN)")
+	org := fs.String("org", "", "organization slug (default $FALX_ORG, then \"default\")")
+	days := fs.Int("days", 30, "show snapshots from the last N days (0 = all)")
+	asJSON := fs.Bool("json", false, "machine-readable output")
+	if err := parseFlags(fs, "fal-x findings trends [--days N] [--json]", args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return logging.Usagef("findings trends takes no positional arguments")
+	}
+	if *days < 0 {
+		return logging.Usagef("--days cannot be negative")
+	}
+	db, scoped, err := openFindingsScope(ctx, *dsn, *org)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var snaps []findings.Snapshot
+	if err := scoped.InTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		snaps, err = findings.ListSnapshots(ctx, tx, 500)
+		return err
+	}); err != nil {
+		return logging.Runtimef("%v", err)
+	}
+	if *days > 0 {
+		cutoff := time.Now().UTC().AddDate(0, 0, -*days)
+		kept := snaps[:0]
+		for _, s := range snaps {
+			if !s.CapturedAt.Before(cutoff) {
+				kept = append(kept, s)
+			}
+		}
+		snaps = kept
+	}
+	if *asJSON {
+		b, err := json.MarshalIndent(snaps, "", "  ")
+		if err != nil {
+			return logging.Runtimef("%v", err)
+		}
+		_, err = os.Stdout.Write(append(b, '\n'))
+		return err
+	}
+	if len(snaps) == 0 {
+		fmt.Println("no snapshots yet; run a scan, monitor cycle or verify to record one")
+		return nil
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "CAPTURED\tTOTAL\tACTIVE\tOPEN\tCRITICAL\tHIGH\tMEDIUM\tOVERDUE\tCHAINS")
+	for _, s := range snaps {
+		sev := s.Stats.BySeverity
+		fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n",
+			s.CapturedAt.UTC().Format("2006-01-02 15:04"), s.Stats.Total, s.Stats.Active, s.Stats.Open,
+			sev["critical"], sev["high"], sev["medium"], s.Stats.Overdue, s.Stats.Chains)
+	}
+	return w.Flush()
 }
 
 func runFindingsStats(ctx context.Context, args []string) error {
@@ -483,18 +665,19 @@ func runFindingsExport(ctx context.Context, args []string) error {
 	fs := flagSet("findings export")
 	dsn := fs.String("dsn", "", "Postgres connection string (default $FALX_DSN)")
 	org := fs.String("org", "", "organization slug (default $FALX_ORG, then \"default\")")
-	format := fs.String("format", "md", "md, html, json or csv")
+	format := fs.String("format", "md", "md, html, json, csv or pdf")
 	out := fs.String("out", "", "write the report to this file")
 	status := fs.String("status", "", "filter by status")
 	severity := fs.String("severity", "", "filter by severity")
 	class := fs.String("class", "", "filter by normalized class")
 	asset := fs.String("asset", "", "filter by asset substring")
 	openOnly := fs.Bool("open", false, "exclude fixed and false-positive findings")
+	redact := fs.Bool("redact", false, "mask credentials, emails and internal IPs in evidence/reproductions")
 	webhook := fs.String("webhook", "", "POST the JSON export document to this URL")
 	github := fs.String("github", "", "create GitHub issues in owner/repo (needs GITHUB_TOKEN or GH_TOKEN)")
 	jira := fs.String("jira", "", "create Jira issues in this project key (needs JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN)")
 	dryRun := fs.Bool("dry-run", false, "print remote export targets without sending requests")
-	if err := parseFlags(fs, "fal-x findings export [--format md|html|json|csv] [--out file] [--open] [--status s] [--webhook url] [--github owner/repo] [--jira PROJECT] [--dry-run]", args); err != nil {
+	if err := parseFlags(fs, "fal-x findings export [--format md|html|json|csv|pdf] [--out file] [--open] [--status s] [--webhook url] [--github owner/repo] [--jira PROJECT] [--dry-run]", args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
@@ -522,6 +705,10 @@ func runFindingsExport(ctx context.Context, args []string) error {
 	}
 	chains := findings.BuildChains(all)
 	doc := findings.BuildDocument(filtered, chains, time.Now())
+	if *redact {
+		doc = findings.RedactDocument(doc)
+		filtered = doc.Findings
+	}
 	rendered, err := findings.RenderReport(doc, *format)
 	if err != nil {
 		return logging.Usagef("%v", err)
@@ -529,14 +716,8 @@ func runFindingsExport(ctx context.Context, args []string) error {
 	if err := writeOut(*out, rendered); err != nil {
 		return err
 	}
-	// Remote export only sends active findings that have not been dismissed.
-	tickets := make([]findings.Ticket, 0, len(filtered))
-	for _, f := range filtered {
-		if f.Suppressed || f.Status == findings.StatusFixed || f.Status == findings.StatusFalsePos || f.Status == findings.StatusAcceptedRisk {
-			continue
-		}
-		tickets = append(tickets, findings.TicketFor(f))
-	}
+	// Remote export creates issues for active findings and synchronises linked
+	// issues (including closing them) when a finding is fixed or dismissed.
 	client := &http.Client{Timeout: 15 * time.Second}
 	if *webhook != "" {
 		if *dryRun {
@@ -546,12 +727,12 @@ func runFindingsExport(ctx context.Context, args []string) error {
 		}
 	}
 	if *github != "" {
-		if err := pushGitHub(ctx, client, *github, tickets, *dryRun); err != nil {
+		if err := exportGitHub(ctx, scoped, client, *github, all, *dryRun); err != nil {
 			return logging.Runtimef("github export: %v", err)
 		}
 	}
 	if *jira != "" {
-		if err := pushJira(ctx, client, *jira, tickets, *dryRun); err != nil {
+		if err := exportJira(ctx, scoped, client, *jira, all, *dryRun); err != nil {
 			return logging.Runtimef("jira export: %v", err)
 		}
 	}

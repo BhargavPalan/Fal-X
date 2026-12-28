@@ -307,11 +307,16 @@ CSRF, source disclosure plus leaked secrets, and host-header injection plus open
 redirect. False-positive, suppressed, fixed and accepted-risk findings are
 excluded from chains.
 
-Exports support `md`, `html`, `json` and `csv`, plus optional remote ticket
+Exports support `md`, `html`, `json`, `csv` and `pdf`, plus optional remote ticket
 delivery: generic webhook (`--webhook`), GitHub Issues (`--github owner/repo`,
 `GITHUB_TOKEN`/`GH_TOKEN`, optional `FALX_GITHUB_API`) and Jira
-(`--jira PROJECT`, `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`).
-`--dry-run` prints remote targets without sending.
+(`--jira PROJECT`, `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`). GitHub and
+Jira exports are idempotent: created issues are recorded in `ticket_link`,
+re-runs update them, and fixed/accepted/false-positive findings close the remote
+issue. `--dry-run` prints remote targets without sending. Findings also carry
+indicative PCI DSS/SOC 2/ISO 27001/OWASP API compliance tags, and `--redact`
+masks credentials, emails and internal IPs in evidence, notes, raw evidence and
+reproductions before rendering or sending.
 
 After adding the finding schema (including exploit/session tables), run
 `fal-x migrate up` once on an existing database.
@@ -333,8 +338,10 @@ export attempts and raw evidence as JSON or Markdown.
 daemon exposures with protocol-specific confirmations: Redis (`PING`/`INFO`),
 Memcached stats, Docker API, Elasticsearch, Kubernetes API/kubelet, etcd,
 Consul, Nomad, Vault, RabbitMQ management, Jenkins Script Console, Prometheus,
-CouchDB and anonymous FTP. Each match records evidence and a reproduction
-command.
+CouchDB, unauthenticated Docker Registry catalogs, anonymous Grafana admin
+settings, anonymous MinIO/S3 bucket listings, gRPC/HTTP2 endpoints, SNMP
+`public` community responses, WSDL/SOAP metadata and anonymous FTP. Each match
+records evidence and a reproduction command.
 
 ### Custom checks, profiles, wordlists and proxy
 
@@ -358,51 +365,110 @@ default full scan.
 Full mode also checks PHP filter-wrapper LFI and callback-confirmed RFI,
 LDAP/XPath error signatures, serialized-object markers, excessive sensitive
 fields in JSON responses, host-header reflection combined with cacheability
-(web cache poisoning), WebSocket unauthenticated/cross-origin handshakes, and
-JWT `jku`/`x5u` remote key references. `--login-url-2` with
-`--login-user-2`/`--login-pass-2` (or `FALX_LOGIN_USER2`/`FALX_LOGIN_PASS2`)
-enables a second session for differential cross-user IDOR checks. Findings
+(web cache poisoning), cache deception, safe-form mass-assignment indicators,
+WebSocket unauthenticated/cross-origin handshakes, and JWT `jku`/`x5u` remote
+key references. Request-smuggling probing is available as an explicit opt-in
+with `FALX_SMUGGLING=1`; ambiguous framing alone is not reported as a
+vulnerability because direct pipelining produces the same responses.
+`--login-url-2` with `--login-user-2`/`--login-pass-2` (or
+`FALX_LOGIN_USER2`/`FALX_LOGIN_PASS2`) enables a second session for
+differential cross-user IDOR checks. For role-based authorization testing,
+`--persona name=loginURL,username,password` (repeatable) defines named sessions;
+when an `admin` persona and at least one non-admin persona are supplied, full
+mode requests privileged-looking endpoints as each role and reports broken
+function-level authorization and anonymous admin access. Findings
 include `fal-x findings stats` dashboards and `fal-x findings evidence <ref>`
 (with raw exploit attempts); `GET /api/v1/stats` exposes the same counts.
 `monitor` also supports `--slack` and `--discord` chat webhook formats in
-addition to `--webhook`.
+addition to `--webhook`; `--verify` runs read-only finding verification after
+each scan cycle. Full mode also uses headless Chrome/Chromium to confirm
+DOM-based XSS by comparing the raw response with the rendered DOM and observing
+alert hooks. The browser pass also captures XHR/fetch routes, localStorage,
+sessionStorage and IndexedDB values, flags credential/token storage, checks
+message listeners for missing `event.origin` validation and `target=_blank`
+links for missing `rel=noopener`, and saves screenshots under the run's
+`evidence/screenshots/` directory. Browser checks are skipped automatically
+when Chrome/Chromium is unavailable; set `CHROME_PATH` to choose a binary.
+
+### Resumable scans, imports and Go plugins
+
+`--checkpoint <file>` saves the discovered visited set, unfinished entities and
+stats periodically and on exit. `--resume --checkpoint <file>` continues the
+interrupted scan; a clean completion removes the checkpoint. `--plugin <file.so>`
+loads Go plugins that export `FalxSources() []falx.Source` through the public
+`pkg/falx` SDK (Unix-like platforms with Go plugin support). `fal-x import` loads
+Nuclei JSONL, Nmap XML (open services and vulnerability scripts), Burp issue XML
+and ZAP alert XML into the same graph so external findings are triaged,
+correlated and reported with native findings.
+
+### Dashboard, trends, CI gate and remediation
+
+`fal-x serve` now serves an embedded single-page dashboard at `/` and `/ui`
+backed by the read-only API: overview cards, severity/class/source charts,
+filterable findings with a detail panel (evidence, raw evidence, reproduction,
+remediation, references), attack chains, stats and historical trends.
+`GET /api/v1/trends` and `fal-x findings trends` expose snapshots recorded
+automatically by scans, monitor cycles and verification. Finding stats include
+active, overdue and due-soon counts from triage due dates.
+
+`fal-x gate --fail-on critical,high --baseline baseline.json` fails with exit
+status 1 when active non-suppressed findings meet the thresholds and are not
+covered by an unexpired baseline entry (fingerprint prefix or class/asset rule,
+optional `expires` date). `--write-baseline file` writes the current active
+findings as a baseline. Example CI pipelines are in `examples/ci/`.
+`fal-x findings simulate <fingerprint>...` shows how many attack chains break
+if those findings are fixed; `fal-x findings playbook <class>` prints the
+impact, CWE/OWASP mapping, remediation and references for a finding class.
 
 ## Commands
 
 ```
 fal-x scan <seed…> [--mode passive|active|full] [--depth N] [--budget N] [--org S]
-              [--output dir] [--scope value]... [--scope-file file] [--rate-limit N] [--concurrency N]
-              [--tool-timeout 2m] [--nuclei-severity sev] [--nuclei-tags tags]
-              [--nuclei-templates path]... [--header 'Name: Value']...
-              [--cookie 'k=v'] [--login-url url ...]
+              [--output dir] [--scope value]... [--scope-file file] [--rate-limit N]
+              [--per-host-rate-limit N] [--concurrency N] [--checkpoint file] [--resume]
+              [--plugin file.so]... [--tool-timeout 2m] [--nuclei-severity sev]
+              [--nuclei-tags tags] [--nuclei-templates path]... [--header 'Name: Value']...
+              [--cookie 'k=v'] [--login-url url ...] [--persona name=url,user,pass]...
 fal-x assets   list | show <key> | criticality <key> <0-100>
 fal-x match                      match the graph against the vulnerability data
 fal-x prioritize                 rank stored findings by urgency, showing why
 fal-x findings list | show <fp> | triage <fp> | chains | export | stats | evidence <fp>
-              normalized findings, triage lifecycle, chains, stats, evidence and exports
+              | trends | simulate <fp>... | playbook <class>
+              normalized findings, triage, chains, stats, evidence, exports, trends and remediation
+              export formats: md, html, json, csv, pdf; --redact masks secrets
+fal-x gate     [--fail-on critical,high] [--baseline file] [--write-baseline file]
+              CI gate over active findings with expiring baselines
+fal-x import   --format nuclei-json|nmap-xml|burp-xml|zap-xml [--file file]
+              import external scanner results into the graph
 fal-x exploit  <fingerprint> --confirm <fingerprint> [--session id]
               gated read-only reproduction with raw request/response evidence
 fal-x session  list | show <id> | export <id>
               exploit/evidence sessions
 fal-x diff     [--since 24h|<RFC3339>]   new / gone / changed assets since a point
-fal-x monitor  <seed…> [--interval 6h] [--webhook url]   re-scan on a schedule and alert
+fal-x monitor  <seed…> [--interval 6h] [--webhook url] [--baseline file]
+              re-scan on a schedule and alert; --verify rechecks findings
 fal-x verify                     re-check exposures and replay active findings against the live target
 fal-x paths    [--explain] [--chokes] | blast <key>   attack paths and choke points
 fal-x report   [--format md|json|sarif]  render the findings
-fal-x serve    [--addr 127.0.0.1:8080] [--org slug]  read-only HTTP API
+fal-x serve    [--addr 127.0.0.1:8080] [--org slug] [--allow-triage]
+              read-only HTTP API + embedded dashboard
 fal-x intel    sync | enrich | status | show <cve> | search <text>
 fal-x migrate  up | down | status
 fal-x version
 ```
 
 `fal-x serve` exposes the graph and ranked findings over a read-only HTTP API
-for one organization: `GET /healthz`, `GET /api/v1/report`, `GET
-/api/v1/findings`, `GET /api/v1/findings/detailed` (normalized findings with
-optional `status`, `severity`, `class`, `asset`, `assignee`, `source`,
-`confidence`, `q` and `open` query filters), `GET /api/v1/findings/<fingerprint>`,
-`GET /api/v1/chains` and `GET /api/v1/assets`. It has no authentication and binds
-to localhost by default; put it behind an authenticating proxy before exposing
-it beyond the local machine.
+and embedded dashboard for one organization: `GET /` (dashboard), `GET
+/healthz`, `GET /api/v1/report`, `GET /api/v1/findings`, `GET
+/api/v1/findings/detailed` (normalized findings with optional `status`,
+`severity`, `class`, `asset`, `assignee`, `source`, `confidence`, `q` and `open`
+query filters), `GET /api/v1/findings/<fingerprint>`, `GET /api/v1/chains`, `GET
+/api/v1/stats`, `GET /api/v1/trends` and `GET /api/v1/assets`. It has no
+authentication and binds to localhost by default; put it behind an
+authenticating proxy before exposing it beyond the local machine. The dashboard
+is read-only unless `fal-x serve --allow-triage` is set, which enables the
+`POST /api/v1/findings/<fingerprint>/triage` endpoint used by the status
+controls in the finding detail panel.
 
 Run `fal-x <command> --help` for a command's flags. Exit status follows the usual
 contract: `0` ok, `1` runtime failure, `2` usage error.

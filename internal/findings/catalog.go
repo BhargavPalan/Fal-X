@@ -56,12 +56,24 @@ var classRules = []classRule{
 	{"web-cache-poisoning", "cache-poisoning", []string{"CWE-349"}, owaspMisconfig, 6.5, "An attacker-controlled header is reflected in a cacheable response, allowing cache poisoning of other users.", "Do not reflect unvalidated headers into cached responses; vary cache keys on trusted values or disable caching for dynamic responses.", []string{"https://cwe.mitre.org/data/definitions/349.html"}},
 	{"websocket-unauthenticated", "websocket-unauthenticated", []string{"CWE-306"}, owaspAuth, 7.5, "A WebSocket endpoint accepts connections without authentication.", "Require authentication during the WebSocket handshake and authorize every subscription/message.", []string{"https://cwe.mitre.org/data/definitions/306.html"}},
 	{"websocket-cross-origin", "websocket-cross-origin", []string{"CWE-346"}, owaspMisconfig, 6.5, "A WebSocket endpoint accepts arbitrary Origin values, enabling cross-site WebSocket hijacking.", "Validate Origin against an explicit allowlist during the handshake and require CSRF-style tokens where appropriate.", []string{"https://cwe.mitre.org/data/definitions/346.html"}},
+	{"mass-assignment", "mass-assignment", []string{"CWE-915"}, "API3:2023 Broken Object Property Level Authorization", 8.1, "An attacker can submit privileged properties that the application binds without allowlisting, potentially escalating privileges.", "Use explicit input DTOs or allowlists for bindable fields; never bind request bodies directly to internal models, and block role/admin/owner fields.", []string{"https://cwe.mitre.org/data/definitions/915.html"}},
+	{"broken-function-level-authorization", "broken-function-level-authorization", []string{"CWE-862"}, "API5:2023 Broken Function Level Authorization", 8.1, "A non-admin user can reach an administrative function by requesting its endpoint directly.", "Enforce role and permission checks server-side on every privileged route; deny by default and test with multiple roles.", []string{"https://cwe.mitre.org/data/definitions/862.html"}},
+	{"web-cache-deception", "cache-deception", []string{"CWE-524"}, owaspMisconfig, 6.5, "Authenticated content is cached at an attacker-derived path that can be read without authentication.", "Cache only static content by extension/content-type, never cache authenticated responses, and validate cache keys against route and auth state.", []string{"https://cwe.mitre.org/data/definitions/524.html"}},
+	{"http-request-smuggling", "request-smuggling", []string{"CWE-444"}, owaspMisconfig, 8.1, "Ambiguous request framing between front-end and back-end can desynchronize connections and enable request smuggling.", "Reject requests with both Content-Length and Transfer-Encoding, normalize message framing at the edge, and use an HTTP/2-only front to back path.", []string{"https://cwe.mitre.org/data/definitions/444.html"}},
+	{"exposed-wsdl", "exposed-wsdl", []string{"CWE-200"}, owaspMisconfig, 3.1, "A WSDL document exposes SOAP service operations and endpoints.", "Restrict WSDL metadata in production or require authentication.", []string{"https://cwe.mitre.org/data/definitions/200.html"}},
+	{"snmp-public-community", "snmp-public", []string{"CWE-521"}, owaspMisconfig, 6.5, "The SNMP agent responds to the default public community string.", "Change the SNMP community string or migrate to SNMPv3 with authentication and privacy, and restrict UDP 161.", []string{"https://cwe.mitre.org/data/definitions/521.html"}},
+	{"exposed-grpc-service", "exposed-grpc", []string{"CWE-200"}, owaspMisconfig, 3.1, "A gRPC/HTTP2 service is reachable and speaks HTTP/2.", "Restrict gRPC ports to trusted networks and require authentication/reflection controls.", []string{"https://cwe.mitre.org/data/definitions/200.html"}},
+	{"browser-storage-secret", "browser-storage-secret", []string{"CWE-922", "CWE-200"}, owaspCrypto, 7.5, "A credential stored in browser storage is readable by injected script or any same-origin code.", "Do not persist tokens or secrets in localStorage/sessionStorage/IndexedDB; prefer HttpOnly Secure SameSite cookies and short-lived tokens.", []string{"https://cwe.mitre.org/data/definitions/922.html"}},
+	{"browser-token-storage", "browser-token-storage", []string{"CWE-922"}, owaspCrypto, 5.3, "Authentication tokens are stored in browser storage accessible to JavaScript.", "Move session tokens into HttpOnly Secure cookies or minimize token lifetime and exposure to client-side script.", []string{"https://cwe.mitre.org/data/definitions/922.html"}},
+	{"postmessage-origin", "postmessage-origin", []string{"CWE-346"}, owaspMisconfig, 6.5, "A window message listener does not validate event.origin.", "Validate event.origin against an explicit allowlist and verify message shape before acting on postMessage data.", []string{"https://cwe.mitre.org/data/definitions/346.html"}},
+	{"reverse-tabnabbing", "reverse-tabnabbing", []string{"CWE-1022"}, owaspMisconfig, 4.3, "A target=_blank link without rel=noopener lets the opened page control window.opener.", "Add rel=noopener noreferrer to all target=_blank links.", []string{"https://cwe.mitre.org/data/definitions/1022.html"}},
 	{"ssrf", "ssrf", []string{"CWE-918"}, owaspSSRF, 8.6, "An attacker can make the server issue requests to internal services or cloud metadata.", "Allowlist destination hosts and schemes, block private/link-local/metadata ranges, disable unnecessary redirects, and isolate outbound network access.", []string{"https://cwe.mitre.org/data/definitions/918.html", "https://owasp.org/Top10/A10_2021-Server-Side_Request_Forgery_%28SSRF%29/"}},
 	{"default-credentials", "default-credentials", []string{"CWE-1392", "CWE-521"}, owaspAuth, 9.8, "Default credentials give immediate authenticated access to the application or device.", "Force a unique password at first use, remove default accounts, and enforce MFA and lockout controls.", []string{"https://cwe.mitre.org/data/definitions/1392.html"}},
 	{"authentication-bypass", "authentication-bypass", []string{"CWE-287"}, owaspAuth, 9.1, "An attacker can reach protected functionality without valid authentication.", "Enforce authentication centrally on every protected route and deny by default; add regression tests for unauthenticated access.", []string{"https://cwe.mitre.org/data/definitions/287.html"}},
 	{"access-control-bypass", "access-control-bypass", []string{"CWE-863"}, owaspBrokenAccess, 8.1, "An attacker can bypass a forbidden-route control using path normalisation or trusted headers.", "Normalise and canonicalise paths before authorization; do not trust client-supplied forwarding/IP headers for access decisions.", []string{"https://cwe.mitre.org/data/definitions/863.html"}},
 	{"idor", "idor", []string{"CWE-639"}, owaspBrokenAccess, 8.1, "An attacker can access or modify another user's or tenant's object by changing an identifier.", "Enforce object-level authorization against the authenticated subject on every read/write, and use non-enumerable identifiers where practical.", []string{"https://cwe.mitre.org/data/definitions/639.html"}},
 	{"stored-xss", "stored-xss", []string{"CWE-79"}, owaspInjection, 8.2, "Attacker script is stored and executes in other users' sessions.", "Encode output by context, use a strict Content-Security-Policy, sanitise rich input, and mark session cookies HttpOnly.", []string{"https://cwe.mitre.org/data/definitions/79.html"}},
+	{"dom-xss", "dom-xss", []string{"CWE-79"}, owaspInjection, 8.2, "Attacker-controlled input reaches a client-side HTML/script sink and executes in the browser.", "Use safe DOM APIs (textContent), sanitize with a trusted library, avoid eval/innerHTML on untrusted input and deploy a strict CSP.", []string{"https://cwe.mitre.org/data/definitions/79.html"}},
 	{"reflected-xss", "reflected-xss", []string{"CWE-79"}, owaspInjection, 6.1, "Attacker script is reflected in a response and executes in a victim's browser.", "Encode output by context, validate input, and deploy a restrictive Content-Security-Policy.", []string{"https://cwe.mitre.org/data/definitions/79.html"}},
 	{"xss", "xss", []string{"CWE-79"}, owaspInjection, 6.1, "Attacker-controlled script can execute in a user's browser.", "Encode all untrusted output by context and apply a restrictive Content-Security-Policy.", []string{"https://cwe.mitre.org/data/definitions/79.html"}},
 	{"path-traversal", "path-traversal", []string{"CWE-22"}, owaspBrokenAccess, 7.5, "An attacker can read files outside the intended directory.", "Resolve paths against a fixed base directory, reject traversal components, and allowlist permitted files.", []string{"https://cwe.mitre.org/data/definitions/22.html"}},
@@ -125,6 +137,9 @@ var classRules = []classRule{
 	{"exposed-rabbitmq-management", "exposed-rabbitmq", []string{"CWE-306"}, owaspMisconfig, 7.5, "Unauthenticated RabbitMQ management API exposes broker topology and configuration.", "Require authentication, disable guest remote access and restrict the management interface.", []string{"https://cwe.mitre.org/data/definitions/306.html"}},
 	{"exposed-elasticsearch", "exposed-elasticsearch", []string{"CWE-306"}, owaspMisconfig, 8.6, "Unauthenticated Elasticsearch access exposes indices and documents.", "Enable security/authentication, bind to private networks and restrict port 9200.", []string{"https://cwe.mitre.org/data/definitions/306.html"}},
 	{"exposed-couchdb", "exposed-couchdb", []string{"CWE-306"}, owaspMisconfig, 8.6, "Unauthenticated CouchDB access exposes databases and server metadata.", "Configure an admin party password/authentication and restrict network access.", []string{"https://cwe.mitre.org/data/definitions/306.html"}},
+	{"exposed-docker-registry", "exposed-docker-registry", []string{"CWE-306"}, owaspMisconfig, 8.6, "An unauthenticated Docker registry catalog allows listing and pulling private container images.", "Require authentication for the registry API, restrict access to CI/cluster networks and audit image access.", []string{"https://cwe.mitre.org/data/definitions/306.html"}},
+	{"exposed-grafana-admin", "exposed-grafana-admin", []string{"CWE-306"}, owaspMisconfig, 8.6, "Grafana admin settings are readable without authentication.", "Require authentication for Grafana and restrict admin API access to trusted networks.", []string{"https://cwe.mitre.org/data/definitions/306.html"}},
+	{"exposed-minio", "exposed-minio", []string{"CWE-306"}, owaspMisconfig, 8.6, "An anonymous MinIO/S3 request lists bucket contents.", "Block public bucket listing and enforce signed/authenticated access.", []string{"https://cwe.mitre.org/data/definitions/306.html"}},
 	{"exposed-prometheus", "exposed-prometheus", []string{"CWE-200"}, owaspMisconfig, 5.3, "Public Prometheus endpoints disclose targets and runtime metrics.", "Require authentication and restrict Prometheus to monitoring networks.", []string{"https://cwe.mitre.org/data/definitions/200.html"}},
 	{"exposed-memcached", "exposed-memcached", []string{"CWE-306"}, owaspMisconfig, 7.5, "Unauthenticated Memcached stats/cache access exposes cached application data.", "Bind Memcached to localhost/private interfaces, enable SASL and firewall port 11211.", []string{"https://cwe.mitre.org/data/definitions/306.html"}},
 	{"anonymous-ftp", "anonymous-ftp", []string{"CWE-287"}, owaspAuth, 7.5, "Anonymous FTP access allows unauthenticated file listing or transfer.", "Disable anonymous FTP login, enforce authentication and prefer SFTP/FTPS.", []string{"https://cwe.mitre.org/data/definitions/287.html"}},
@@ -192,3 +207,31 @@ func cweURL(cwe string) string {
 
 // ClassifyValue exposes classification metadata without requiring a Finding.
 func ClassifyValue(value string) Meta { return Classify(value) }
+
+// Playbook returns the remediation playbook for a normalized class.
+func Playbook(class string) (Meta, bool) {
+	class = strings.ToLower(strings.TrimSpace(class))
+	for _, r := range classRules {
+		if r.class == class {
+			return Meta{
+				Class: r.class, CWE: r.cwe, OWASP: r.owasp, CVSS: r.cvss,
+				Impact: r.impact, Remediation: r.remediation,
+				References: referencesFor(r.references, r.cwe),
+			}, true
+		}
+	}
+	return Meta{}, false
+}
+
+// PlaybookClasses returns the distinct normalized classes in the catalog.
+func PlaybookClasses() []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, r := range classRules {
+		if !seen[r.class] {
+			seen[r.class] = true
+			out = append(out, r.class)
+		}
+	}
+	return out
+}

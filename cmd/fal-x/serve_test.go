@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BhargavPalan/Fal-X/internal/findings"
 	"github.com/BhargavPalan/Fal-X/internal/logging"
 )
 
@@ -92,6 +93,32 @@ func TestServeEndpointsReturnReportData(t *testing.T) {
 	}
 }
 
+func TestServeUIAndTrendsEndpoints(t *testing.T) {
+	h := newAPIHandler(func(context.Context) (*graphReport, error) {
+		rep := sampleReport()
+		rep.Trends = []findings.Snapshot{{CapturedAt: reportWhen, Stats: findings.Stats{Total: 2, Active: 1}}}
+		return rep, nil
+	}, "test")
+	rec := serveGET(t, h, http.MethodGet, "/")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("UI status=%d content-type=%q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	if !strings.Contains(rec.Body.String(), "Fal-X") || !strings.Contains(rec.Body.String(), "/api/v1/findings/detailed") {
+		t.Errorf("UI page missing expected dashboard content")
+	}
+	if rec := serveGET(t, h, http.MethodGet, "/ui"); rec.Code != http.StatusOK {
+		t.Errorf("/ui status = %d", rec.Code)
+	}
+	rec = serveGET(t, h, http.MethodGet, "/api/v1/trends")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("trends status = %d", rec.Code)
+	}
+	var trends []findings.Snapshot
+	if err := json.Unmarshal(rec.Body.Bytes(), &trends); err != nil || len(trends) != 1 || trends[0].Stats.Total != 2 {
+		t.Errorf("trends = %+v (%v)", trends, err)
+	}
+}
+
 func TestServeEmptyCollectionsEncodeAsArrays(t *testing.T) {
 	h := newAPIHandler(func(context.Context) (*graphReport, error) {
 		return newGraphReport(nil, nil, nil, reportWhen), nil
@@ -167,5 +194,36 @@ func TestServeCommandValidation(t *testing.T) {
 	}
 	if err := runSubcommand(t, "serve", []string{"--help"}); !errors.Is(err, errHelp) {
 		t.Errorf("serve --help returned %v", err)
+	}
+}
+
+func TestServeTriageWriteBackOptIn(t *testing.T) {
+	var gotRef string
+	var gotPatch findings.TriagePatch
+	h := newAPIHandlerWithTriage(func(context.Context) (*graphReport, error) {
+		return sampleReport(), nil
+	}, "test", func(_ context.Context, ref string, patch findings.TriagePatch) (findings.Finding, error) {
+		gotRef = ref
+		gotPatch = patch
+		status := findings.StatusFixed
+		if patch.Status != nil {
+			status = *patch.Status
+		}
+		return findings.Finding{Fingerprint: ref, Status: status}, nil
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/findings/abc123/triage", strings.NewReader(`{"status":"fixed"}`))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("triage status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if gotRef != "abc123" || gotPatch.Status == nil || *gotPatch.Status != findings.StatusFixed {
+		t.Errorf("triage ref=%q patch=%+v", gotRef, gotPatch)
+	}
+	readOnly := newAPIHandler(func(context.Context) (*graphReport, error) { return sampleReport(), nil }, "test")
+	rec = httptest.NewRecorder()
+	readOnly.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/findings/abc/triage", strings.NewReader(`{}`)))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("read-only triage status = %d, want 405", rec.Code)
 	}
 }

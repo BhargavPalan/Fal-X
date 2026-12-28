@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fal-X Dashboard</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--border:#30363d;--text:#e6edf3;--muted:#8b949e;--accent:#58a6ff;--crit:#ff7b72;--high:#f0883e;--med:#d29922;--low:#3fb950;--info:#8b949e}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif;line-height:1.45}
+header{display:flex;gap:1rem;align-items:center;justify-content:space-between;padding:1rem 1.5rem;border-bottom:1px solid var(--border);background:var(--panel);position:sticky;top:0;z-index:5}
+h1{font-size:1.15rem;margin:0}h2{font-size:1rem;margin:1rem 0 .5rem}h3{font-size:.95rem;margin:0 0 .4rem}
+button,select,input{background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:.4rem .55rem;font:inherit}
+button{cursor:pointer}button:hover{border-color:var(--accent)}button.primary{background:#1f6feb;border-color:#1f6feb}
+nav{display:flex;gap:.25rem;padding:.5rem 1.5rem;border-bottom:1px solid var(--border);background:var(--panel)}
+nav button{border:0;background:transparent;color:var(--muted)}nav button.active{color:var(--text);background:var(--bg);border:1px solid var(--border)}
+main{padding:1.25rem 1.5rem;max-width:1500px;margin:0 auto}
+.grid{display:grid;gap:.75rem}.cards{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:.8rem}
+.card .n{font-size:1.5rem;font-weight:700}.card .l{color:var(--muted);font-size:.8rem;text-transform:uppercase;letter-spacing:.04em}
+.two{grid-template-columns:1fr 1fr}@media(max-width:900px){.two{grid-template-columns:1fr}}
+table{width:100%;border-collapse:collapse;font-size:.86rem}th,td{border-bottom:1px solid var(--border);padding:.45rem .5rem;text-align:left;vertical-align:top}
+th{color:var(--muted);font-weight:600;position:sticky;top:0;background:var(--bg)}
+tr.row:hover{background:#1c2128;cursor:pointer}
+.badge{display:inline-block;padding:.08rem .4rem;border-radius:999px;border:1px solid var(--border);font-size:.75rem;white-space:nowrap}
+.sev-critical{color:var(--crit);border-color:var(--crit)}.sev-high{color:var(--high);border-color:var(--high)}.sev-medium{color:var(--med);border-color:var(--med)}.sev-low{color:var(--low);border-color:var(--low)}
+.muted{color:var(--muted)}.mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.82rem}
+pre{background:#0b0f14;border:1px solid var(--border);border-radius:6px;padding:.6rem;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:.8rem}
+.bar{height:8px;background:var(--border);border-radius:4px;overflow:hidden}.bar>span{display:block;height:100%;background:var(--accent)}
+.split{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(320px,.8fr);gap:1rem}@media(max-width:1000px){.split{grid-template-columns:1fr}}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:.8rem}
+.filters{display:flex;gap:.5rem;flex-wrap:wrap;margin-bottom:.6rem}
+.tag{font-size:.75rem;color:var(--muted);margin-right:.6rem}
+.chain{border-left:3px solid var(--high)}
+.hidden{display:none!important}.kv{display:grid;grid-template-columns:130px 1fr;gap:.25rem .5rem;font-size:.85rem;margin:.5rem 0}
+.kv div:nth-child(odd){color:var(--muted)}
+.empty{color:var(--muted);padding:1rem;text-align:center}
+.scroll{overflow:auto;max-height:calc(100vh - 280px)}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>Fal-X <span class="muted" style="font-weight:400">findings dashboard</span></h1></div>
+  <div style="display:flex;gap:.5rem;align-items:center">
+    <span id="generated" class="muted"></span>
+    <button class="primary" id="refresh">Refresh</button>
+  </div>
+</header>
+<nav>
+  <button data-tab="overview" class="active">Overview</button>
+  <button data-tab="findings">Findings</button>
+  <button data-tab="chains">Attack Chains</button>
+  <button data-tab="trends">Trends</button>
+</nav>
+<main>
+  <div id="error" class="hidden panel" style="border-color:var(--crit)"></div>
+
+  <section id="tab-overview">
+    <div class="grid cards" id="statCards"></div>
+    <div class="grid two" style="margin-top:.75rem">
+      <div class="panel"><h2>Severity distribution</h2><div id="sevTable"></div></div>
+      <div class="panel"><h2>Top classes</h2><div id="classTable"></div></div>
+    </div>
+    <div class="grid two" style="margin-top:.75rem">
+      <div class="panel"><h2>Sources</h2><div id="sourceTable"></div></div>
+      <div class="panel"><h2>Coverage / status</h2><div id="statusTable"></div></div>
+    </div>
+  </section>
+
+  <section id="tab-findings" class="hidden">
+    <div class="split">
+      <div>
+        <div class="filters">
+          <input id="fSearch" placeholder="Search asset, class, value...">
+          <select id="fSeverity"><option value="">All severities</option><option>critical</option><option>high</option><option>medium</option><option>low</option><option>info</option><option>unknown</option></select>
+          <select id="fStatus"><option value="">All statuses</option><option>open</option><option>confirmed</option><option>false-positive</option><option>accepted-risk</option><option>fixed</option><option>regressed</option></select>
+          <select id="fConfidence"><option value="">All confidence</option><option>confirmed</option><option>likely</option><option>heuristic</option></select>
+          <button id="clearFilters">Clear</button>
+        </div>
+        <div class="panel scroll">
+          <table><thead><tr><th>Severity</th><th>Confidence</th><th>Status</th><th>Asset</th><th>Class</th><th>Finding</th></tr></thead>
+          <tbody id="findingsBody"></tbody></table>
+          <div id="findingsEmpty" class="empty hidden">No findings match the filters.</div>
+        </div>
+      </div>
+      <div class="panel" id="detailPanel"><div class="empty">Select a finding to see evidence, remediation and reproduction.</div></div>
+    </div>
+  </section>
+
+  <section id="tab-chains" class="hidden">
+    <div id="chainsList" class="grid"></div>
+  </section>
+
+  <section id="tab-trends" class="hidden">
+    <div class="panel">
+      <h2>Historical snapshots</h2>
+      <div id="trendsTable"></div>
+    </div>
+  </section>
+</main>
+<script>
+(function(){
+  var state={findings:[],chains:[],stats:null,trends:[],report:null,selected:null};
+  function ab(tag,attrs,children){
+    var el=document.createElement(tag);
+    if(attrs){Object.keys(attrs).forEach(function(k){
+      if(k==="class"){el.className=attrs[k];}
+      else if(k==="text"){el.textContent=attrs[k];}
+      else if(k==="html"){el.innerHTML=attrs[k];}
+      else if(k.indexOf("on")===0){el[k]=attrs[k];}
+      else{el.setAttribute(k,attrs[k]);}
+    });}
+    (children||[]).forEach(function(c){if(c==null)return;el.appendChild(typeof c==="string"?document.createTextNode(c):c);});
+    return el;
+  }
+  function clear(el){while(el.firstChild)el.removeChild(el.firstChild);}
+  function badge(text,cls){return ab("span",{class:"badge "+cls,text:text});}
+  function sevClass(s){s=(s||"").toLowerCase();return ["critical","high","medium","low"].indexOf(s)>=0?("sev-"+s):"";}
+  function fmtDate(s){if(!s)return "";var d=new Date(s);if(isNaN(d.getTime()))return s;return d.toISOString().replace("T"," ").slice(0,19);}
+  function getJSON(url){return fetch(url,{cache:"no-store"}).then(function(r){if(!r.ok)throw new Error(url+" -> HTTP "+r.status);return r.json();});}
+  function showError(e){var el=document.getElementById("error");el.textContent="Could not load data: "+e.message;el.classList.remove("hidden");}
+  function load(){
+    document.getElementById("error").classList.add("hidden");
+    Promise.all([
+      getJSON("/api/v1/findings/detailed"),
+      getJSON("/api/v1/chains"),
+      getJSON("/api/v1/stats"),
+      getJSON("/api/v1/trends"),
+      getJSON("/api/v1/report")
+    ]).then(function(res){
+      state.findings=res[0]||[];state.chains=res[1]||[];state.stats=res[2]||{};
+      state.trends=res[3]||[];state.report=res[4]||{};
+      document.getElementById("generated").textContent="generated "+fmtDate(state.report.generated);
+      renderOverview();renderFindings();renderChains();renderTrends();
+    }).catch(showError);
+  }
+  function renderOverview(){
+    var s=state.stats;
+    var cards=[
+      ["Total findings",s.total||0],["Active",s.active||0],["Open",s.open||0],
+      ["Overdue",s.overdue||0],["Due soon",s.due_soon||0],["Attack chains",s.chains||0],
+      ["Suppressed",s.suppressed||0]
+    ];
+    var host=document.getElementById("statCards");clear(host);
+    cards.forEach(function(c){host.appendChild(ab("div",{class:"card"},[
+      ab("div",{class:"n",text:String(c[1])}),ab("div",{class:"l",text:c[0]})
+    ]));});
+    function countTable(target,obj,clsFn){
+      var el=document.getElementById(target);clear(el);
+      var keys=Object.keys(obj||{}).sort(function(a,b){return (obj[b]||0)-(obj[a]||0);});
+      if(!keys.length){el.appendChild(ab("div",{class:"empty",text:"No data"}));return;}
+      var max=0;keys.forEach(function(k){max=Math.max(max,obj[k]||0);});
+      var tbl=ab("table",null,[]);
+      keys.slice(0,25).forEach(function(k){
+        var val=obj[k]||0;
+        var bar=ab("div",{class:"bar"},[ab("span",{style:"width:"+(max?Math.round(val/max*100):0)+"%;background:"+(clsFn&&clsFn(k)||"var(--accent)")})]);
+        tbl.appendChild(ab("tr",null,[
+          ab("td",{text:k||"(none)"}),ab("td",{style:"width:60px;text-align:right",text:String(val)}),ab("td",{style:"width:45%",title:String(val)},[bar])
+        ]));
+      });
+      el.appendChild(tbl);
+    }
+    countTable("sevTable",s.by_severity,function(k){var c=sevClass(k);return c==="sev-critical"?"var(--crit)":c==="sev-high"?"var(--high)":c==="sev-medium"?"var(--med)":c==="sev-low"?"var(--low)":"var(--info)";});
+    countTable("classTable",s.by_class);
+    countTable("sourceTable",s.by_source);
+    countTable("statusTable",s.by_status);
+  }
+  function filteredFindings(){
+    var q=(document.getElementById("fSearch").value||"").toLowerCase();
+    var sev=document.getElementById("fSeverity").value;
+    var st=document.getElementById("fStatus").value;
+    var conf=document.getElementById("fConfidence").value;
+    return state.findings.filter(function(f){
+      if(sev && (f.severity||"")!==sev)return false;
+      if(st && (f.status||"")!==st)return false;
+      if(conf && (f.confidence||"")!==conf)return false;
+      if(q){
+        var hay=[f.asset,f.value,f.template,f.cve,f.class,f.source,f.notes,f.assignee,f.owasp].join(" ").toLowerCase();
+        if(hay.indexOf(q)<0)return false;
+      }
+      return true;
+    });
+  }
+  function renderFindings(){
+    var list=filteredFindings();
+    var body=document.getElementById("findingsBody");clear(body);
+    document.getElementById("findingsEmpty").classList.toggle("hidden",list.length!==0);
+    list.forEach(function(f){
+      var tr=ab("tr",{class:"row"},[
+        ab("td",null,[badge(f.severity||"unknown",sevClass(f.severity))]),
+        ab("td",{text:f.confidence||""}),
+        ab("td",{text:f.status||"open"}),
+        ab("td",{class:"mono",text:f.asset||""}),
+        ab("td",{text:f.class||""}),
+        ab("td",{text:f.template||f.value||""})
+      ]);
+      tr.onclick=function(){selectFinding(f);};
+      body.appendChild(tr);
+    });
+    if(state.selected){
+      var fresh=state.findings.filter(function(x){return x.fingerprint===state.selected.fingerprint;})[0];
+      if(fresh)renderDetail(fresh);
+    }
+  }
+  function kvRow(k,v){
+    if(v===undefined||v===null||v==="")return null;
+    if(Array.isArray(v))v=v.join(", ");
+    return [ab("div",{text:k}),ab("div",{},[typeof v==="string"?document.createTextNode(v):v])];
+  }
+  function selectFinding(f){state.selected=f;renderDetail(f);}
+  function renderDetail(f){
+    var p=document.getElementById("detailPanel");clear(p);
+    p.appendChild(ab("h3",{text:f.template||f.value||"Finding"}));
+    var kvs=[
+      kvRow("Fingerprint",f.fingerprint),kvRow("Asset",f.asset),kvRow("Value",f.value),
+      kvRow("Severity",f.severity),kvRow("Confidence",f.confidence),kvRow("Status",f.status),
+      kvRow("Class",f.class),kvRow("CWE",f.cwe),kvRow("OWASP",f.owasp),
+      kvRow("Compliance",f.compliance),
+      kvRow("CVSS estimate",f.cvss_estimate?String(f.cvss_estimate):""),kvRow("CVE",f.cve),
+      kvRow("Source",f.source),kvRow("Assignee",f.assignee),kvRow("Due date",f.due_date?fmtDate(f.due_date):""),
+      kvRow("Suppressed",f.suppressed?"yes":""),kvRow("Notes",f.notes),
+      kvRow("First seen",fmtDate(f.first_seen)),kvRow("Last seen",fmtDate(f.last_seen)),
+      kvRow("Impact",f.impact),kvRow("Remediation",f.remediation)
+    ].filter(Boolean);
+    p.appendChild(ab("div",{class:"kv"},kvs));
+    var triageBox=ab("div",{class:"panel",style:"margin:.5rem 0;padding:.5rem"});
+    triageBox.appendChild(ab("div",{class:"muted",text:"Triage write-back (requires serve --allow-triage)"}));
+    var sel=ab("select",{style:"margin:.3rem .3rem .3rem 0"});
+    ["open","confirmed","false-positive","accepted-risk","fixed","regressed"].forEach(function(st){var o=ab("option",{value:st,text:st});if((f.status||"open")===st)o.selected=true;sel.appendChild(o);});
+    var apply=ab("button",{text:"Apply status",class:"primary",style:"margin:.3rem .3rem .3rem 0"});
+    var msg=ab("span",{class:"muted"});
+    apply.onclick=function(){
+      msg.textContent=" saving...";
+      fetch("/api/v1/findings/"+encodeURIComponent(f.fingerprint)+"/triage",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({status:sel.value})})
+        .then(function(r){return r.json().then(function(j){return {ok:r.ok,body:j};});})
+        .then(function(res){if(res.ok){msg.textContent=" saved";load();}else{msg.textContent=" "+(res.body.error||"failed");}})
+        .catch(function(e){msg.textContent=" "+e.message;});
+    };
+    triageBox.appendChild(sel);triageBox.appendChild(apply);triageBox.appendChild(msg);
+    p.appendChild(triageBox);
+    if(f.evidence&&f.evidence.length){
+      p.appendChild(ab("h3",{text:"Evidence"}));
+      var ul=ab("ul",null,[]);f.evidence.forEach(function(e){ul.appendChild(ab("li",{text:e}));});p.appendChild(ul);
+    }
+    if(f.screenshots&&f.screenshots.length){
+      p.appendChild(ab("h3",{text:"Screenshots"}));
+      var sl=ab("ul",null,[]);f.screenshots.forEach(function(s){sl.appendChild(ab("li",{class:"mono",text:s}));});p.appendChild(sl);
+    }
+    if(f.reproduction){p.appendChild(ab("h3",{text:"Reproduction"}));p.appendChild(ab("pre",{text:f.reproduction}));}
+    if(f.verification&&f.verification.length){
+      p.appendChild(ab("h3",{text:"Verification"}));
+      var vl=ab("ul",null,[]);f.verification.forEach(function(v){vl.appendChild(ab("li",{text:v}));});p.appendChild(vl);
+    }
+    if(f.raw_evidence&&f.raw_evidence.length){
+      p.appendChild(ab("h3",{text:"Raw evidence records"}));
+      p.appendChild(ab("pre",{text:JSON.stringify(f.raw_evidence,null,2)}));
+    }
+    if(f.references&&f.references.length){
+      p.appendChild(ab("h3",{text:"References"}));
+      var rl=ab("ul",null,[]);
+      f.references.forEach(function(r){rl.appendChild(ab("li",null,[ab("a",{href:r,text:r,style:"color:var(--accent)",target:"_blank",rel:"noopener"})]));});
+      p.appendChild(rl);
+    }
+  }
+  function renderChains(){
+    var host=document.getElementById("chainsList");clear(host);
+    if(!state.chains.length){host.appendChild(ab("div",{class:"panel empty",text:"No attack chains found."}));return;}
+    state.chains.forEach(function(c){
+      var card=ab("div",{class:"panel chain"},[]);
+      card.appendChild(ab("div",{style:"display:flex;gap:.5rem;align-items:center;flex-wrap:wrap"},[
+        ab("h3",{text:c.title,style:"margin:0"}),badge(c.severity||"",sevClass(c.severity)),
+        ab("span",{class:"muted",text:(c.host||"")+" · confidence "+c.confidence+" · id "+c.id})
+      ]));
+      card.appendChild(ab("p",{text:c.summary||""}));
+      if(c.impact)card.appendChild(ab("p",{class:"muted",text:"Impact: "+c.impact}));
+      var ul=ab("ul",null,[]);
+      (c.steps||[]).forEach(function(s){ul.appendChild(ab("li",null,[
+        ab("span",{class:"mono",text:s.finding||""}),document.createTextNode(" — "+(s.why||"")+" ("+(s.asset||"")+")")
+      ]));});
+      card.appendChild(ul);
+      if(c.remediation&&c.remediation.length){
+        card.appendChild(ab("div",{class:"muted",text:"Remediation:"}));
+        var rl=ab("ul",null,[]);c.remediation.forEach(function(r){rl.appendChild(ab("li",{text:r}));});card.appendChild(rl);
+      }
+      host.appendChild(card);
+    });
+  }
+  function renderTrends(){
+    var host=document.getElementById("trendsTable");clear(host);
+    if(!state.trends.length){host.appendChild(ab("div",{class:"empty",text:"No snapshots yet. Run a scan, verify or monitor cycle to record a trend point."}));return;}
+    var tbl=ab("table",null,[ab("thead",null,[ab("tr",null,["Captured","Total","Active","Open","Critical","High","Medium","Overdue","Chains"].map(function(h){return ab("th",{text:h});}))])]);
+    var tb=ab("tbody",null,[]);
+    state.trends.forEach(function(t){
+      var s=t.stats||{};var sev=s.by_severity||{};
+      tb.appendChild(ab("tr",null,[
+        ab("td",{text:fmtDate(t.captured_at)}),ab("td",{text:String(s.total||0)}),ab("td",{text:String(s.active||0)}),
+        ab("td",{text:String(s.open||0)}),ab("td",{text:String(sev.critical||0)}),ab("td",{text:String(sev.high||0)}),
+        ab("td",{text:String(sev.medium||0)}),ab("td",{text:String(s.overdue||0)}),ab("td",{text:String(s.chains||0)})
+      ]));
+    });
+    tbl.appendChild(tb);host.appendChild(tbl);
+  }
+  document.querySelectorAll("nav button").forEach(function(b){
+    b.onclick=function(){
+      document.querySelectorAll("nav button").forEach(function(x){x.classList.remove("active");});
+      b.classList.add("active");
+      ["overview","findings","chains","trends"].forEach(function(t){
+        document.getElementById("tab-"+t).classList.toggle("hidden",t!==b.getAttribute("data-tab"));
+      });
+    };
+  });
+  ["fSearch","fSeverity","fStatus","fConfidence"].forEach(function(id){
+    var el=document.getElementById(id);
+    el.addEventListener("input",renderFindings);el.addEventListener("change",renderFindings);
+  });
+  document.getElementById("clearFilters").onclick=function(){
+    document.getElementById("fSearch").value="";
+    document.getElementById("fSeverity").value="";
+    document.getElementById("fStatus").value="";
+    document.getElementById("fConfidence").value="";
+    renderFindings();
+  };
+  document.getElementById("refresh").onclick=load;
+  load();
+})();
+</script>
+</body>
+</html>

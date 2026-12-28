@@ -228,6 +228,21 @@ func BuildChains(all []Finding) []Chain {
 	return out
 }
 
+// SimulateFix returns the attack chains before and after treating the given
+// finding fingerprints as fixed, so a reader can see which chains break.
+func SimulateFix(all []Finding, fixed map[string]bool) (before, after []Chain) {
+	before = BuildChains(all)
+	remaining := make([]Finding, 0, len(all))
+	for _, f := range all {
+		if fixed[f.Fingerprint] {
+			continue
+		}
+		remaining = append(remaining, f)
+	}
+	after = BuildChains(remaining)
+	return before, after
+}
+
 func stepOf(f Finding, why string) ChainStep {
 	return ChainStep{Asset: f.Asset, Finding: f.Value, Fingerprint: f.Fingerprint, Class: f.Class, Why: why}
 }

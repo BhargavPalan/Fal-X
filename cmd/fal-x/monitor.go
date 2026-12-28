@@ -14,6 +14,7 @@ import (
 	"github.com/BhargavPalan/Fal-X/internal/monitor"
 	"github.com/BhargavPalan/Fal-X/internal/recon"
 	"github.com/BhargavPalan/Fal-X/internal/sources"
+	"github.com/BhargavPalan/Fal-X/internal/verify"
 )
 
 // runMonitor re-scans one or more seeds on a schedule and reports what changed since the
@@ -30,6 +31,8 @@ func runMonitor(ctx context.Context, args []string) error {
 	webhook := fs.String("webhook", "", "POST change events as JSON to this URL")
 	slackURL := fs.String("slack", "", "POST change events as a Slack incoming-webhook message to this URL")
 	discordURL := fs.String("discord", "", "POST change events as a Discord webhook message to this URL")
+	verifyRuns := fs.Bool("verify", false, "run read-only finding verification after each scan cycle")
+	baselinePath := fs.String("baseline", "", "JSON baseline file: suppress alerts for matching findings")
 	quiet := fs.Bool("quiet", false, "log errors only")
 	debug := fs.Bool("debug", false, "verbose internal logging")
 	asJSON := fs.Bool("json", false, "machine-readable logging")
@@ -38,6 +41,7 @@ func runMonitor(ctx context.Context, args []string) error {
 	scopeFile := fs.String("scope-file", "", "file of scope allowlist entries, one per line")
 	rateLimit := fs.Float64("rate-limit", 0, "maximum source calls per second (0 = unlimited)")
 	concurrency := fs.Int("concurrency", 0, "parallel source workers (0 = machine-sized default)")
+	hostRateLimit := fs.Float64("per-host-rate-limit", 0, "maximum source calls per second per target host (0 = unlimited)")
 	toolTimeout := fs.Duration("tool-timeout", 2*time.Minute, "maximum runtime for each shell-out tool (0 = tool runner default)")
 	nucleiSeverity := fs.String("nuclei-severity", "medium,high,critical", "comma-separated nuclei severities")
 	nucleiTags := fs.String("nuclei-tags", "", "comma-separated nuclei tags to include")
@@ -45,6 +49,8 @@ func runMonitor(ctx context.Context, args []string) error {
 	fs.Var(&nucleiTemplates, "nuclei-templates", "nuclei template path or name to include (repeatable, comma-separated)")
 	var customChecks multiFlag
 	fs.Var(&customChecks, "checks", "custom check YAML/JSON file or directory (repeatable, comma-separated)")
+	var pluginPaths multiFlag
+	fs.Var(&pluginPaths, "plugin", "Go plugin source file (.so) to load (repeatable, comma-separated)")
 	dirWordlist := fs.String("wordlist", "", "extra content-discovery paths file, one path per line")
 	paramWordlist := fs.String("param-wordlist", "", "extra parameter names file, one name per line")
 	profile := fs.String("profile", "", "scan preset: quick, standard, deep or stealth")
@@ -56,9 +62,12 @@ func runMonitor(ctx context.Context, args []string) error {
 		return err
 	}
 	rtOpts, err := resolveRuntimeOptions(fs, *configFile, *profile, *proxyURL, *dirWordlist, *paramWordlist, customChecks,
-		mode, depth, budget, rateLimit, concurrency)
+		mode, depth, budget, rateLimit, hostRateLimit, concurrency)
 	if err != nil {
 		return err
+	}
+	if err := loadPlugins(pluginPaths); err != nil {
+		return logging.Runtimef("%v", err)
 	}
 
 	passiveOnly := false
@@ -79,6 +88,9 @@ func runMonitor(ctx context.Context, args []string) error {
 	}
 	if *rateLimit < 0 {
 		return logging.Usagef("--rate-limit cannot be negative")
+	}
+	if *hostRateLimit < 0 {
+		return logging.Usagef("--per-host-rate-limit cannot be negative")
 	}
 	if *concurrency < 0 {
 		return logging.Usagef("--concurrency cannot be negative")
@@ -137,6 +149,10 @@ func runMonitor(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	env.Personas, err = auth.buildPersonas(ctx, env)
+	if err != nil {
+		return err
+	}
 	env.Throttle = sources.NewThrottle()
 	env.ToolTimeout = *toolTimeout
 	env.NucleiSeverity = *nucleiSeverity
@@ -144,16 +160,21 @@ func runMonitor(ctx context.Context, args []string) error {
 	env.NucleiTemplates = nucleiTemplates
 
 	opts := recon.Options{
-		Seeds:       seeds,
-		Brake:       engine.Brake{MaxDepth: *depth, Budget: *budget, MaxFanout: *fanout},
-		PassiveOnly: passiveOnly,
-		Full:        *mode == "full",
-		Env:         env,
-		Scope:       policy,
-		RateLimit:   *rateLimit,
-		Concurrency: workers,
+		Seeds:         seeds,
+		Brake:         engine.Brake{MaxDepth: *depth, Budget: *budget, MaxFanout: *fanout},
+		PassiveOnly:   passiveOnly,
+		Full:          *mode == "full",
+		Env:           env,
+		Scope:         policy,
+		RateLimit:     *rateLimit,
+		Concurrency:   workers,
+		HostRateLimit: *hostRateLimit,
 	}
 	client := &http.Client{Timeout: 15 * time.Second}
+	baselineEntries, _, baselineErr := loadGateBaseline(*baselinePath, time.Now().UTC())
+	if baselineErr != nil {
+		return logging.Runtimef("baseline: %v", baselineErr)
+	}
 
 	for {
 		// Capture the cutoff from the database clock before the scan, so "changed since the
@@ -168,9 +189,22 @@ func runMonitor(ctx context.Context, args []string) error {
 			return logging.Runtimef("%v", err)
 		}
 		runMatchPass(ctx, scoped, id)
+		if *verifyRuns {
+			if sum, verr := verify.Run(ctx, scoped, id, verify.NewHTTPChecker()); verr != nil {
+				logging.Warn("monitor: verify: %v", verr)
+			} else {
+				logging.Ok("monitor: verification %d confirmed, %d refuted, %d inconclusive", sum.Confirmed, sum.Refuted, sum.Inconclusive)
+			}
+		}
+		if err := recordFindingSnapshot(ctx, scoped); err != nil {
+			logging.Warn("monitor: snapshot: %v", err)
+		}
 		events, err := monitor.Cycle(ctx, scoped, cutoff, 500)
 		if err != nil {
 			return logging.Runtimef("%v", err)
+		}
+		if len(baselineEntries.Entries) > 0 {
+			events = filterBaselinedEvents(events, baselineEntries.Entries, time.Now().UTC())
 		}
 		formatted := monitor.Format(events)
 		fmt.Println(formatted)

@@ -41,6 +41,7 @@ type graphReport struct {
 	// exports; Chains holds correlated attack chains derived from it.
 	Detailed []findings.Finding
 	Chains   []findings.Chain
+	Trends   []findings.Snapshot
 }
 
 // loadGraphReport reads the entity graph and ranked findings as one snapshot.
@@ -64,9 +65,14 @@ func loadGraphReport(ctx context.Context, db *store.DB, now time.Time) (*graphRe
 		if err != nil {
 			return err
 		}
+		trends, err := findings.ListSnapshots(ctx, tx, 200)
+		if err != nil {
+			return err
+		}
 		rep = newGraphReport(counts, inv, ranked, now)
 		rep.Detailed = detailed
 		rep.Chains = findings.BuildChains(detailed)
+		rep.Trends = trends
 		return nil
 	})
 	if err != nil {

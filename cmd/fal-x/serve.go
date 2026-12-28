@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -16,6 +17,9 @@ import (
 // reportLoader produces the report snapshot a request is answered from.
 type reportLoader func(context.Context) (*graphReport, error)
 
+// triageUpdater applies one triage patch.
+type triageUpdater func(context.Context, string, findings.TriagePatch) (findings.Finding, error)
+
 // runServe exposes the organisation's graph and ranked findings over a read-only
 // local HTTP API. It cannot change the graph or contact a target, and it serves
 // only the organisation selected at startup so a request cannot ask for another
@@ -25,6 +29,7 @@ func runServe(ctx context.Context, args []string) error {
 	dsn := fs.String("dsn", "", "Postgres connection string (default $FALX_DSN)")
 	org := fs.String("org", "", "organization slug to serve (default $FALX_ORG, then \"default\")")
 	addr := fs.String("addr", "127.0.0.1:8080", "listen address (there is no authentication; keep it on localhost unless a proxy protects it)")
+	allowTriage := fs.Bool("allow-triage", false, "enable triage write-back from the embedded dashboard")
 	if err := parseFlags(fs, "fal-x serve [--addr 127.0.0.1:8080] [--org slug] [flags]", args); err != nil {
 		return err
 	}
@@ -52,8 +57,21 @@ func runServe(ctx context.Context, args []string) error {
 	}
 
 	srv := &http.Server{
-		Addr:              *addr,
-		Handler:           newAPIHandler(load, config.Version),
+		Addr: *addr,
+		Handler: newAPIHandlerWithTriage(load, config.Version, func() triageUpdater {
+			if !*allowTriage {
+				return nil
+			}
+			return func(ctx context.Context, ref string, patch findings.TriagePatch) (findings.Finding, error) {
+				var out findings.Finding
+				err := scoped.InTx(ctx, func(tx *sql.Tx) error {
+					var err error
+					out, err = findings.ApplyTriage(ctx, tx, ref, patch)
+					return err
+				})
+				return out, err
+			}
+		}()),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
@@ -87,9 +105,39 @@ type apiError struct {
 // and the root report snapshot is read once per request so a long-running server
 // reflects each new scan.
 func newAPIHandler(load reportLoader, version string) http.Handler {
+	return newAPIHandlerWithTriage(load, version, nil)
+}
+
+// newAPIHandlerWithTriage builds the API handler with an optional triage
+// write-back endpoint used by the dashboard when --allow-triage is enabled.
+func newAPIHandlerWithTriage(load reportLoader, version string, triage triageUpdater) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
+
+		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/findings/") && strings.HasSuffix(r.URL.Path, "/triage") {
+			if triage == nil {
+				writeAPIError(w, http.StatusMethodNotAllowed, "triage is disabled; start serve with --allow-triage")
+				return
+			}
+			ref := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/findings/"), "/triage")
+			if ref == "" || strings.Contains(ref, "/") {
+				writeAPIError(w, http.StatusNotFound, "finding not found")
+				return
+			}
+			var patch findings.TriagePatch
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&patch); err != nil {
+				writeAPIError(w, http.StatusBadRequest, "invalid triage JSON")
+				return
+			}
+			out, err := triage(r.Context(), ref, patch)
+			if err != nil {
+				writeAPIError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, out)
+			return
+		}
 
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", "GET")
@@ -98,12 +146,16 @@ func newAPIHandler(load reportLoader, version string) http.Handler {
 		}
 
 		switch {
+		case r.URL.Path == "/" || r.URL.Path == "/ui":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(serveUIHTML())
 		case r.URL.Path == "/healthz":
 			writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": version})
 		case r.URL.Path == "/api/v1/report" || r.URL.Path == "/api/v1/findings" ||
 			r.URL.Path == "/api/v1/assets" || r.URL.Path == "/api/v1/findings/detailed" ||
 			r.URL.Path == "/api/v1/chains" || r.URL.Path == "/api/v1/stats" ||
-			strings.HasPrefix(r.URL.Path, "/api/v1/findings/"):
+			r.URL.Path == "/api/v1/trends" || strings.HasPrefix(r.URL.Path, "/api/v1/findings/"):
 			rep, err := load(r.Context())
 			if err != nil {
 				logging.Warn("serve: load report: %v", err)
@@ -129,6 +181,12 @@ func newAPIHandler(load reportLoader, version string) http.Handler {
 				writeJSON(w, http.StatusOK, chains)
 			case r.URL.Path == "/api/v1/stats":
 				writeJSON(w, http.StatusOK, findings.ComputeStats(rep.Detailed, rep.Chains))
+			case r.URL.Path == "/api/v1/trends":
+				trends := rep.Trends
+				if trends == nil {
+					trends = []findings.Snapshot{}
+				}
+				writeJSON(w, http.StatusOK, trends)
 			case strings.HasPrefix(r.URL.Path, "/api/v1/findings/"):
 				ref := strings.TrimPrefix(r.URL.Path, "/api/v1/findings/")
 				f, ok := lookupDetailed(rep.Detailed, ref)

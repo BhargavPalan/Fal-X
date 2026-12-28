@@ -78,8 +78,10 @@ func RenderReport(doc Document, format string) ([]byte, error) {
 		return []byte(RenderHTML(doc)), nil
 	case "csv":
 		return RenderCSV(doc)
+	case "pdf":
+		return RenderPDF(doc), nil
 	default:
-		return nil, fmt.Errorf("unknown export format %q (expected md, html, json or csv)", format)
+		return nil, fmt.Errorf("unknown export format %q (expected md, html, json, csv or pdf)", format)
 	}
 }
 
@@ -133,6 +135,7 @@ func RenderMarkdown(doc Document) string {
 		row("Class", f.Class)
 		row("CWE", strings.Join(f.CWE, ", "))
 		row("OWASP", f.OWASP)
+		row("Compliance", strings.Join(f.Compliance, ", "))
 		if f.CVSS > 0 {
 			row("CVSS estimate", strconv.FormatFloat(f.CVSS, 'f', 1, 64))
 		}
@@ -158,6 +161,13 @@ func RenderMarkdown(doc Document) string {
 			w("**Evidence:**\n\n")
 			for _, e := range f.Evidence {
 				w("- %s\n", mdEsc(e))
+			}
+			w("\n")
+		}
+		if len(f.Screenshots) > 0 {
+			w("**Screenshots:**\n\n")
+			for _, s := range f.Screenshots {
+				w("- `%s`\n", mdEsc(s))
 			}
 			w("\n")
 		}
@@ -245,6 +255,9 @@ pre{padding:.7rem;overflow:auto} .finding{border:1px solid #d9dee7;border-radius
 			w(`<div class="finding"><h3>%d. %s on %s <span class="badge">%s</span></h3>`, i+1, esc(f.Template), esc(f.Asset), esc(f.Severity))
 			w(`<p class="muted">Fingerprint: <code>%s</code> &middot; Status: %s &middot; Confidence: %s &middot; Class: %s</p>`,
 				esc(f.Fingerprint), esc(f.Status), esc(f.Confidence), esc(f.Class))
+			if len(f.Compliance) > 0 {
+				w(`<p><strong>Compliance mapping:</strong> %s</p>`, esc(strings.Join(f.Compliance, ", ")))
+			}
 			if f.Notes != "" {
 				w("<p><strong>Triage notes:</strong> %s</p>", esc(f.Notes))
 			}
@@ -257,6 +270,9 @@ pre{padding:.7rem;overflow:auto} .finding{border:1px solid #d9dee7;border-radius
 					w("<li>%s</li>", esc(e))
 				}
 				w("</ul>")
+			}
+			if len(f.Screenshots) > 0 {
+				w("<p><strong>Screenshots:</strong> %s</p>", esc(strings.Join(f.Screenshots, ", ")))
 			}
 			if f.Reproduction != "" {
 				w("<p><strong>Reproduction:</strong></p><pre>%s</pre>", esc(f.Reproduction))
@@ -285,7 +301,7 @@ pre{padding:.7rem;overflow:auto} .finding{border:1px solid #d9dee7;border-radius
 func RenderCSV(doc Document) ([]byte, error) {
 	var b strings.Builder
 	cw := csv.NewWriter(&b)
-	header := []string{"fingerprint", "severity", "confidence", "status", "asset", "class", "template", "cwe", "owasp", "cvss", "cve", "source", "assignee", "notes", "due_date", "suppressed", "impact", "remediation", "evidence", "reproduction"}
+	header := []string{"fingerprint", "severity", "confidence", "status", "asset", "class", "template", "cwe", "owasp", "compliance", "cvss", "cve", "source", "assignee", "notes", "due_date", "suppressed", "impact", "remediation", "evidence", "reproduction"}
 	if err := cw.Write(header); err != nil {
 		return nil, err
 	}
@@ -296,12 +312,12 @@ func RenderCSV(doc Document) ([]byte, error) {
 		}
 		row := []string{
 			f.Fingerprint, f.Severity, f.Confidence, f.Status, f.Asset, f.Class, f.Template,
-			strings.Join(f.CWE, " "), f.OWASP, "", f.CVE, f.Source, f.Assignee, f.Notes, due,
+			strings.Join(f.CWE, " "), f.OWASP, strings.Join(f.Compliance, " "), "", f.CVE, f.Source, f.Assignee, f.Notes, due,
 			strconv.FormatBool(f.Suppressed), f.Impact, f.Remediation,
 			strings.Join(f.Evidence, " | "), f.Reproduction,
 		}
 		if f.CVSS > 0 {
-			row[9] = strconv.FormatFloat(f.CVSS, 'f', 1, 64)
+			row[10] = strconv.FormatFloat(f.CVSS, 'f', 1, 64)
 		}
 		if err := cw.Write(row); err != nil {
 			return nil, err

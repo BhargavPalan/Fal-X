@@ -15,7 +15,12 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"net"
+	"net/url"
+	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -85,9 +90,16 @@ type Engine struct {
 	Scope *scope.Policy
 	// RateLimit caps source calls per second across the run; zero is unlimited.
 	RateLimit float64
+	// HostRateLimit caps source calls per second to one host; zero is unlimited.
+	HostRateLimit float64
 	// Concurrency is the number of parallel workers running source collects. Zero
 	// or one runs serially. Use DefaultConcurrency for a machine-sized pool.
 	Concurrency int
+	// CheckpointPath enables resumable runs: the discovered visited set and
+	// unfinished entities are written here so a cancelled run can continue.
+	CheckpointPath string
+	// Resume loads an existing checkpoint at CheckpointPath before starting.
+	Resume bool
 }
 
 // DefaultConcurrency returns a machine-sized worker count for I/O-bound source
@@ -112,6 +124,7 @@ type job struct {
 // task is one source applied to one entity, the unit workers execute.
 type task struct {
 	entity job
+	vk     string
 	src    sources.Source
 	cap    sources.Capability
 }
@@ -129,6 +142,27 @@ func networkIdentity(t graph.EntityType) bool {
 	return false
 }
 
+// entityHost extracts the network host for per-host pacing. It returns an empty
+// string for entities that do not identify a single host.
+func entityHost(t graph.EntityType, key string) string {
+	switch t {
+	case graph.TypeHost, graph.TypeDomain, graph.TypeEmail:
+		if i := strings.LastIndex(key, "@"); i >= 0 && t == graph.TypeEmail {
+			return strings.ToLower(key[i+1:])
+		}
+		return strings.ToLower(strings.TrimSuffix(key, "."))
+	case graph.TypeURL:
+		if u, err := url.Parse(key); err == nil {
+			return strings.ToLower(u.Hostname())
+		}
+	case graph.TypeService:
+		if h, _, err := net.SplitHostPort(key); err == nil {
+			return strings.ToLower(h)
+		}
+	}
+	return ""
+}
+
 // scheduler coordinates the entity and task queues between workers.
 type scheduler struct {
 	mu       sync.Mutex
@@ -136,6 +170,10 @@ type scheduler struct {
 	entities []job
 	tasks    []task
 	visited  map[string]bool
+	// active tracks entities whose tasks are expanded but not all finished, and
+	// remaining counts the tasks left per entity so checkpoints stay resumable.
+	active    map[string]CheckpointJob
+	remaining map[string]int
 	// pending counts queued or running entities and tasks, so workers know when
 	// the whole run is finished.
 	pending int
@@ -163,32 +201,131 @@ func (e *Engine) Run(ctx context.Context, seeds []graph.Seed) (Stats, error) {
 	}
 	ctx = sources.WithEnv(ctx, env)
 
-	// Write the seeds at distance 0 and enqueue only the ones inside scope.
-	seedBuf := NewBuffer()
-	var allowed []graph.Seed
-	for _, s := range seeds {
-		ck, disp := graph.Canonicalize(s.Type, s.Key)
-		if e.Scope != nil && !e.Scope.Allows(s.Type, ck) {
-			logging.Warn("engine: skipping out-of-scope seed %s %q", s.Type, s.Key)
-			continue
-		}
-		seedBuf.Entity(s.Type, ck, disp)
-		allowed = append(allowed, graph.Seed{Type: s.Type, Key: ck})
+	// The seed entities are written at distance 0 once the scheduler is ready
+	// (or skipped when resuming a checkpoint).
+	sch := &scheduler{
+		visited:   map[string]bool{},
+		active:    map[string]CheckpointJob{},
+		remaining: map[string]int{},
 	}
-	if _, err := e.Committer.Commit(ctx, seedBuf, "seed", true, 0); err != nil {
-		return stats, err
+	sch.cond = sync.NewCond(&sch.mu)
+	resumed := false
+	if e.Resume && e.CheckpointPath != "" {
+		cp, err := loadCheckpoint(e.CheckpointPath)
+		if err != nil {
+			return stats, err
+		}
+		if cp != nil {
+			resumed = true
+			stats = cloneStats(cp.Stats)
+			sch.visited = cp.Visited
+			queued := map[string]bool{}
+			for _, p := range cp.Pending {
+				ck, _ := graph.Canonicalize(p.Type, p.Key)
+				key := visitKey(p.Type, ck)
+				if queued[key] {
+					continue
+				}
+				queued[key] = true
+				sch.entities = append(sch.entities, job{t: p.Type, key: ck, depth: p.Depth})
+				sch.pending++
+			}
+			logging.Info("engine: resumed checkpoint %s (%d unfinished entities)", e.CheckpointPath, len(sch.entities))
+		}
+	}
+	if !resumed {
+		// Write the seeds at distance 0 and enqueue only the ones inside scope.
+		seedBuf := NewBuffer()
+		for _, s := range seeds {
+			ck, disp := graph.Canonicalize(s.Type, s.Key)
+			if e.Scope != nil && !e.Scope.Allows(s.Type, ck) {
+				logging.Warn("engine: skipping out-of-scope seed %s %q", s.Type, s.Key)
+				continue
+			}
+			seedBuf.Entity(s.Type, ck, disp)
+			vk := visitKey(s.Type, ck)
+			if sch.visited[vk] {
+				continue
+			}
+			sch.visited[vk] = true
+			sch.entities = append(sch.entities, job{t: s.Type, key: ck, depth: 0})
+			sch.pending++
+		}
+		if _, err := e.Committer.Commit(ctx, seedBuf, "seed", true, 0); err != nil {
+			return stats, err
+		}
 	}
 
-	sch := &scheduler{visited: map[string]bool{}}
-	sch.cond = sync.NewCond(&sch.mu)
-	for _, s := range allowed {
-		vk := visitKey(s.Type, s.Key)
-		if sch.visited[vk] {
-			continue
+	// snapshotPending returns the work that remains when a run stops before
+	// completing: queued entities, entities with outstanding tasks and queued
+	// tasks. Re-running these on resume is safe because findings are deduplicated.
+	snapshotPending := func() []CheckpointJob {
+		seen := map[string]bool{}
+		var out []CheckpointJob
+		add := func(j job) {
+			key := visitKey(j.t, j.key)
+			if seen[key] {
+				return
+			}
+			seen[key] = true
+			out = append(out, CheckpointJob{Type: j.t, Key: j.key, Depth: j.depth})
 		}
-		sch.visited[vk] = true
-		sch.entities = append(sch.entities, job{t: s.Type, key: s.Key, depth: 0})
-		sch.pending++
+		for _, j := range sch.entities {
+			add(j)
+		}
+		for _, j := range sch.active {
+			add(job{t: j.Type, key: j.Key, depth: j.Depth})
+		}
+		for _, t := range sch.tasks {
+			add(t.entity)
+		}
+		return out
+	}
+	var checkpointMu sync.Mutex
+
+	saveCheckpoint := func() {
+		if e.CheckpointPath == "" {
+			return
+		}
+		sch.mu.Lock()
+		pending := snapshotPending()
+		visited := cloneBoolMap(sch.visited)
+		sch.mu.Unlock()
+		statsMu.Lock()
+		st := cloneStats(stats)
+		statsMu.Unlock()
+		checkpointMu.Lock()
+		defer checkpointMu.Unlock()
+		if err := writeCheckpoint(e.CheckpointPath, scanCheckpoint{Visited: visited, Pending: pending, Stats: st}); err != nil {
+			logging.Warn("engine: checkpoint write: %v", err)
+		}
+	}
+	clearCheckpoint := func() {
+		if e.CheckpointPath != "" {
+			checkpointMu.Lock()
+			defer checkpointMu.Unlock()
+			if err := os.Remove(e.CheckpointPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				logging.Warn("engine: checkpoint remove: %v", err)
+			}
+		}
+	}
+	saveCheckpoint()
+
+	if e.CheckpointPath != "" {
+		stopCheckpoint := make(chan struct{})
+		defer close(stopCheckpoint)
+		go func() {
+			ticker := time.NewTicker(10 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ticker.C:
+					saveCheckpoint()
+				case <-stopCheckpoint:
+					return
+				}
+			}
+		}()
 	}
 
 	workers := e.Concurrency
@@ -196,6 +333,7 @@ func (e *Engine) Run(ctx context.Context, seeds []graph.Seed) (Stats, error) {
 		workers = 1
 	}
 	if sch.pending == 0 {
+		clearCheckpoint()
 		return stats, nil
 	}
 
@@ -230,6 +368,41 @@ func (e *Engine) Run(ctx context.Context, seeds []graph.Seed) (Stats, error) {
 			nextCall = now.Add(interval)
 		}
 		paceMu.Unlock()
+		if wait <= 0 {
+			return nil
+		}
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-runCtx.Done():
+			return runCtx.Err()
+		case <-timer.C:
+			return nil
+		}
+	}
+
+	var hostPaceMu sync.Mutex
+	hostNext := map[string]time.Time{}
+	paceHost := func(t graph.EntityType, key string) error {
+		if e.HostRateLimit <= 0 {
+			return nil
+		}
+		host := entityHost(t, key)
+		if host == "" {
+			return nil
+		}
+		interval := time.Duration(float64(time.Second) / e.HostRateLimit)
+		hostPaceMu.Lock()
+		now := time.Now()
+		next := hostNext[host]
+		wait := time.Duration(0)
+		if now.Before(next) {
+			wait = next.Sub(now)
+			hostNext[host] = next.Add(interval)
+		} else {
+			hostNext[host] = now.Add(interval)
+		}
+		hostPaceMu.Unlock()
 		if wait <= 0 {
 			return nil
 		}
@@ -296,16 +469,25 @@ func (e *Engine) Run(ctx context.Context, seeds []graph.Seed) (Stats, error) {
 				update(func(s *Stats) { s.SkippedUnavailable++ })
 				continue
 			}
-			out = append(out, task{entity: j, src: src, cap: c})
+			out = append(out, task{entity: j, vk: visitKey(j.t, j.key), src: src, cap: c})
 		}
 		return out
 	}
 
 	processTask := func(t task) {
 		j, c := t.entity, t.cap
+		finished := false
 		defer func() {
 			sch.mu.Lock()
 			sch.pending--
+			if t.vk != "" && (finished || runCtx.Err() == nil) {
+				if n := sch.remaining[t.vk]; n <= 1 {
+					delete(sch.remaining, t.vk)
+					delete(sch.active, t.vk)
+				} else {
+					sch.remaining[t.vk] = n - 1
+				}
+			}
 			if sch.pending <= 0 {
 				sch.cond.Broadcast()
 			} else {
@@ -349,6 +531,10 @@ func (e *Engine) Run(ctx context.Context, seeds []graph.Seed) (Stats, error) {
 				return
 			}
 			if err := pace(); err != nil {
+				releaseBudget(cost)
+				return
+			}
+			if err := paceHost(j.t, j.key); err != nil {
 				releaseBudget(cost)
 				return
 			}
@@ -421,6 +607,7 @@ func (e *Engine) Run(ctx context.Context, seeds []graph.Seed) (Stats, error) {
 			sch.cond.Broadcast()
 		}
 		sch.mu.Unlock()
+		finished = true
 	}
 
 	var wg sync.WaitGroup
@@ -454,6 +641,10 @@ func (e *Engine) Run(ctx context.Context, seeds []graph.Seed) (Stats, error) {
 					sch.mu.Lock()
 					sch.pending = sch.pending - 1 + len(tasks)
 					if len(tasks) > 0 {
+						for _, tk := range tasks {
+							sch.active[tk.vk] = CheckpointJob{Type: tk.entity.t, Key: tk.entity.key, Depth: tk.entity.depth}
+							sch.remaining[tk.vk]++
+						}
 						sch.tasks = append(sch.tasks, tasks...)
 					}
 					if sch.pending <= 0 {
@@ -479,13 +670,16 @@ func (e *Engine) Run(ctx context.Context, seeds []graph.Seed) (Stats, error) {
 	err := sch.err
 	sch.mu.Unlock()
 	if err != nil {
+		saveCheckpoint()
 		if ctx.Err() != nil {
 			return stats, ctx.Err()
 		}
 		return stats, err
 	}
 	if ctx.Err() != nil {
+		saveCheckpoint()
 		return stats, ctx.Err()
 	}
+	clearCheckpoint()
 	return stats, nil
 }
