@@ -77,6 +77,7 @@ func DefaultRegistry() *sources.Registry {
 	reg.Register(native.NewCustomChecks()) // url -> user-defined YAML/JSON HTTP checks (when --checks is set)
 	reg.Register(native.NewParamFuzz())    // url -> hidden query parameters discovered by response diffing (heavy)
 	reg.Register(native.NewWebVuln())      // url -> active XSS/SQLi/redirect/traversal/CSRF checks (heavy)
+	reg.Register(native.NewSmartFuzz())    // url -> mutation/anomaly fuzzing for unknown input bugs (heavy)
 	reg.Register(native.NewWebSockets())   // url -> WebSocket handshake auth/origin checks once per origin (heavy)
 	reg.Register(native.NewBrowser())      // url -> headless Chrome DOM XSS checks (heavy, skipped without Chrome)
 	reg.Register(native.NewAuthMatrix())   // url -> admin-vs-user authorization matrix when --persona is set (heavy)
@@ -90,6 +91,7 @@ func DefaultRegistry() *sources.Registry {
 	reg.Register(native.NewPortScan())      // ip -> services (heavy, full mode only)
 	reg.Register(native.NewServiceHTTP())   // service ip:port -> HTTP(S) URL on non-standard ports
 	reg.Register(native.NewServiceChecks()) // service -> exposed daemon checks (Redis, Docker, Kubernetes, etc.)
+	reg.Register(native.NewServiceFuzz())   // service -> malformed protocol probes for crashes/hangs (heavy)
 
 	// Shell-out tools: used when installed, skipped otherwise.
 	reg.Register(pdtools.NewSubfinder())      // domain -> subdomains (aggregated passive)

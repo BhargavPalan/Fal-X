@@ -87,3 +87,14 @@ func TestDirBustSoftFourOhFourIsSilent(t *testing.T) {
 		}
 	}
 }
+
+func TestTechnologyPaths(t *testing.T) {
+	body := []byte(`<html><head><script src="/_next/static/app.js"></script></head><body>wp-content and django csrfmiddlewaretoken</body></html>`)
+	paths := technologyPaths(body)
+	joined := strings.Join(paths, ",")
+	for _, want := range []string{"wp-json/wp/v2/users", "admin/", "_next/data"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("technology paths missing %q: %v", want, paths)
+		}
+	}
+}

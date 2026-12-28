@@ -87,3 +87,33 @@ func TestWebSpecGraphQLDeepChecks(t *testing.T) {
 		}
 	}
 }
+
+func TestGraphQLArgumentInjection(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/graphql" {
+			http.NotFound(w, r)
+			return
+		}
+		var req struct {
+			Query string `json:"query"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch {
+		case strings.Contains(req.Query, "__schema"):
+			_, _ = w.Write([]byte(`{"data":{"__schema":{"queryType":{"fields":[{"name":"user","args":[{"name":"id"}],"type":{"kind":"OBJECT","name":"User"}}]},"mutationType":null,"types":[]}}}`))
+		case strings.Contains(req.Query, "falx'"):
+			_, _ = w.Write([]byte(`{"errors":[{"message":"You have an error in your SQL syntax near falx"}]}`))
+		default:
+			_, _ = w.Write([]byte(`{"data":{"user":{"__typename":"User"}}}`))
+		}
+	}))
+	defer srv.Close()
+	host := strings.TrimPrefix(srv.URL, "http://")
+	w := &WebSpec{Client: srv.Client()}
+	s := &recSink{}
+	// Probe the GraphQL path directly through the deep checker.
+	w.probeGraphQLDeep(context.Background(), srv.URL+"/graphql", s, s.Entity(graph.TypeHost, host, host))
+	if !s.hasFact("finding", "high sql-injection user(id)") {
+		t.Errorf("expected GraphQL argument SQLi finding, facts=%+v", s.facts)
+	}
+}

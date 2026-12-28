@@ -143,7 +143,7 @@ func supportedReplayClass(class string) bool {
 	case "reflected-xss", "stored-xss", "ssti", "path-traversal", "open-redirect",
 		"crlf-injection", "host-header-injection", "sql-injection", "default-credentials",
 		"nosql-injection", "authentication-bypass", "access-control-bypass", "idor", "jwt",
-		"exposed-backup", "hidden-parameter":
+		"exposed-backup", "hidden-parameter", "server-error", "server-debug", "type-confusion":
 		return true
 	}
 	return false
@@ -152,6 +152,24 @@ func supportedReplayClass(class string) bool {
 func verifyReplay(class string, body []byte, status int, hdr http.Header, reached bool) (Verdict, string) {
 	if !reached {
 		return Inconclusive, "the target did not respond"
+	}
+	if class == "server_error" {
+		if status >= 500 {
+			return Confirmed, "the malformed input still triggers HTTP " + http.StatusText(status)
+		}
+		return Refuted, "the malformed input no longer triggers a server error"
+	}
+	if class == "server_debug" {
+		if strings.Contains(strings.ToLower(string(body)), "traceback") || strings.Contains(strings.ToLower(string(body)), "stack trace") || strings.Contains(strings.ToLower(string(body)), "panic:") {
+			return Confirmed, "the malformed input still discloses a debug trace"
+		}
+		return Refuted, "the response no longer contains a debug trace"
+	}
+	if class == "type_confusion" {
+		if status >= 500 {
+			return Confirmed, "the type-mutated request still triggers a server error"
+		}
+		return Refuted, "the type-mutated request no longer triggers a server error"
 	}
 	if status == http.StatusTooManyRequests || status >= 500 {
 		return Inconclusive, "the target returned a transient status " + http.StatusText(status)

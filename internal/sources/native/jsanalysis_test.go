@@ -3,6 +3,7 @@ package native
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/BhargavPalan/Fal-X/internal/graph"
@@ -103,5 +104,21 @@ func TestJSAnalysisIgnoresNonJavaScript(t *testing.T) {
 	}
 	if len(s.entities) != 0 {
 		t.Errorf("a non-JS URL must emit nothing, got %+v", s.entities)
+	}
+}
+
+func TestJSAnalysisDangerousSinks(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`var q = new URLSearchParams(location.search).get("q"); document.getElementById("app").innerHTML = q; var cfg = JSON.parse(input); Object.assign(target, cfg);`))
+	}))
+	defer srv.Close()
+	j := NewJSAnalysis()
+	j.Client = srv.Client()
+	s := &recSink{}
+	if err := j.Collect(context.Background(), graph.Entity{Type: graph.TypeURL, Key: srv.URL + "/app.js"}, s); err != nil {
+		t.Fatal(err)
+	}
+	if !s.hasFact("exposure", "js_dangerous_sink") || !s.hasFact("exposure", "prototype_pollution") {
+		t.Errorf("expected dangerous sink exposures, facts=%+v", s.facts)
 	}
 }

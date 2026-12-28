@@ -19,6 +19,14 @@ type gqlField struct {
 	Args []struct {
 		Name string
 	}
+	Type struct {
+		Kind   string `json:"kind"`
+		Name   string `json:"name"`
+		OfType *struct {
+			Kind string `json:"kind"`
+			Name string `json:"name"`
+		} `json:"ofType"`
+	} `json:"type"`
 }
 
 type gqlIntrospection struct {
@@ -47,7 +55,7 @@ type gqlIntrospection struct {
 	} `json:"data"`
 }
 
-const graphqlDeepQuery = `{"query":"{__schema{queryType{fields{name args{name}}} mutationType{fields{name args{name}}} types{name fields{name args{name} type{kind name ofType{kind name}}}}}}"}`
+const graphqlDeepQuery = `{"query":"{__schema{queryType{fields{name args{name} type{kind name ofType{kind name}}}} mutationType{fields{name args{name} type{kind name ofType{kind name}}}} types{name fields{name args{name} type{kind name ofType{kind name}}}}}}"}`
 
 var graphqlSensitiveFieldRe = regexp.MustCompile(`(?i)(user|admin|account|profile|order|payment|invoice|secret|token|role|me|private|internal|audit|setting|credential)`)
 
@@ -116,6 +124,7 @@ func (w *WebSpec) probeGraphQLDeep(ctx context.Context, endpoint string, sink so
 		w.probeGraphQLDepth(ctx, endpoint, queryFields, schema, sink, self)
 	}
 	w.probeGraphQLAliasing(ctx, endpoint, sink, self)
+	w.probeGraphQLArguments(ctx, endpoint, queryFields, sink, self)
 }
 
 func graphqlResponseHasData(body []byte) bool {
@@ -266,4 +275,113 @@ func (w *WebSpec) reqNoAuth(rawURL, reqBody string) ([]byte, int) {
 	}
 	defer resp.Body.Close()
 	return readBounded(resp.Body, 512<<10), resp.StatusCode
+}
+
+func gqlSelection(f gqlField) string {
+	kind := f.Type.Kind
+	if kind == "" && f.Type.OfType != nil {
+		kind = f.Type.OfType.Kind
+	}
+	if kind == "OBJECT" || kind == "INTERFACE" || kind == "UNION" {
+		return " { __typename }"
+	}
+	return ""
+}
+
+func gqlString(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+func (w *WebSpec) probeGraphQLArguments(ctx context.Context, endpoint string, queryFields []gqlField, sink sources.Sink, self graph.Ref) {
+	type argTarget struct {
+		field string
+		arg   string
+		sel   string
+	}
+	var targets []argTarget
+	for _, f := range queryFields {
+		if len(f.Args) == 0 {
+			continue
+		}
+		for _, arg := range f.Args {
+			if arg.Name == "" {
+				continue
+			}
+			targets = append(targets, argTarget{field: f.Name, arg: arg.Name, sel: gqlSelection(f)})
+		}
+	}
+	sort.Slice(targets, func(i, j int) bool {
+		if targets[i].field == targets[j].field {
+			return targets[i].arg < targets[j].arg
+		}
+		return targets[i].field < targets[j].field
+	})
+	if len(targets) > 12 {
+		targets = targets[:12]
+	}
+	for _, t := range targets {
+		build := func(value string) string {
+			return "{ " + t.field + "(" + t.arg + ":" + value + ")" + t.sel + " }"
+		}
+		baseQuery := build(gqlString("test"))
+		raw, _ := json.Marshal(map[string]string{"query": baseQuery})
+		baseBody, baseStatus := w.req(ctx, http.MethodPost, endpoint, string(raw))
+		if baseStatus != http.StatusOK || !graphqlResponseHasData(baseBody) {
+			continue
+		}
+		probes := []struct {
+			value string
+			check func(string) (string, string, bool)
+		}{
+			{"falx'", func(body string) (string, string, bool) {
+				lower := strings.ToLower(body)
+				for _, sig := range sqliErrors {
+					if strings.Contains(lower, sig) {
+						return "high sql-injection " + t.field + "(" + t.arg + ")", "sql_injection", true
+					}
+				}
+				return "", "", false
+			}},
+			{"falx{{1337*7}}", func(body string) (string, string, bool) {
+				if strings.Contains(body, "9359") {
+					return "high ssti " + t.field + "(" + t.arg + ")", "ssti", true
+				}
+				return "", "", false
+			}},
+			{xssMarker, func(body string) (string, string, bool) {
+				if strings.Contains(body, xssMarker) {
+					return "high reflected-xss " + t.field + "(" + t.arg + ")", "reflected_xss", true
+				}
+				return "", "", false
+			}},
+		}
+		for _, probe := range probes {
+			q := build(gqlString(probe.value))
+			raw, _ := json.Marshal(map[string]string{"query": q})
+			body, status := w.req(ctx, http.MethodPost, endpoint, string(raw))
+			if status == 0 {
+				continue
+			}
+			if finding, exposure, ok := probe.check(string(body)); ok {
+				recordWebFinding(sink, self, finding, exposure,
+					"GraphQL argument "+t.arg+" on "+t.field+" produced a "+exposure+" signature",
+					"curl -sSk -X POST -H 'Content-Type: application/json' --data '"+string(raw)+"' '"+endpoint+"'", 0.85)
+			}
+		}
+		if ssrfParams[strings.ToLower(t.arg)] {
+			callback, wait, cleanup, ok := startSSRFProbe(endpoint)
+			if ok {
+				q := build(gqlString(callback))
+				raw, _ := json.Marshal(map[string]string{"query": q})
+				_, _ = w.req(ctx, http.MethodPost, endpoint, string(raw))
+				if wait(ctx) {
+					recordWebFinding(sink, self, "high ssrf "+t.field+"("+t.arg+")", "ssrf",
+						"GraphQL argument "+t.arg+" triggered an outbound callback to "+callback,
+						"curl -sSk -X POST -H 'Content-Type: application/json' --data '"+string(raw)+"' '"+endpoint+"'", 0.85)
+				}
+				cleanup()
+			}
+		}
+	}
 }

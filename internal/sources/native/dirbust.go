@@ -13,6 +13,46 @@ import (
 	"github.com/BhargavPalan/Fal-X/internal/sources"
 )
 
+// technologyProfiles maps framework markers to extra discovery paths.
+var technologyProfiles = []struct {
+	markers []string
+	paths   []string
+}{
+	{[]string{"wp-content", "wp-includes", "wordpress"}, []string{"wp-admin/", "wp-json/wp/v2/users", "xmlrpc.php", "wp-config.php.bak", "wp-content/debug.log"}},
+	{[]string{"drupal", "sites/default", "x-generator"}, []string{"user/login", "CHANGELOG.txt", "core/CHANGELOG.txt", "sites/default/settings.php"}},
+	{[]string{"laravel", "x-powered-by"}, []string{"telescope", "horizon", ".env", "storage/logs/laravel.log"}},
+	{[]string{"spring", "whitelabel error", "x-application-context"}, []string{"actuator", "actuator/env", "actuator/heapdump", "actuator/mappings", "v3/api-docs"}},
+	{[]string{"django", "csrfmiddlewaretoken", "__admin__"}, []string{"admin/", "__debug__/", "api/schema/"}},
+	{[]string{"rails", "x-runtime", "csrf-param"}, []string{"rails/info/properties", "rails/info/routes", "assets/application.js"}},
+	{[]string{"next.js", "_next/static", "__next_data__"}, []string{"_next/data", "api/auth/session", "api/health"}},
+	{[]string{"graphql", "graphiql"}, []string{"graphql", "graphiql", "playground", "api/graphql"}},
+}
+
+func technologyPaths(body []byte) []string {
+	lower := strings.ToLower(string(body))
+	seen := map[string]bool{}
+	var out []string
+	for _, profile := range technologyProfiles {
+		hit := false
+		for _, marker := range profile.markers {
+			if strings.Contains(lower, marker) {
+				hit = true
+				break
+			}
+		}
+		if !hit {
+			continue
+		}
+		for _, p := range profile.paths {
+			if !seen[p] {
+				seen[p] = true
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
 // dirBustPaths are common application, API and operational paths worth finding
 // without requiring an external wordlist tool.
 var dirBustPaths = []string{
@@ -100,6 +140,9 @@ func (d *DirBust) Collect(ctx context.Context, in graph.Entity, sink sources.Sin
 		paths := dirBustPaths
 		if extra := sources.EnvFromContext(ctx).DirWordlist; len(extra) > 0 {
 			paths = append(append([]string{}, dirBustPaths...), extra...)
+		}
+		if tech := technologyPaths(rootBody); len(tech) > 0 {
+			paths = append(append([]string{}, paths...), tech...)
 		}
 		for _, p := range paths {
 			p = strings.TrimPrefix(strings.TrimSpace(p), "/")

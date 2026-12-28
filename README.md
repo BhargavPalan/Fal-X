@@ -389,6 +389,8 @@ message listeners for missing `event.origin` validation and `target=_blank`
 links for missing `rel=noopener`, and saves screenshots under the run's
 `evidence/screenshots/` directory. Browser checks are skipped automatically
 when Chrome/Chromium is unavailable; set `CHROME_PATH` to choose a binary.
+Content discovery adapts its wordlist to detected frameworks (WordPress,
+Drupal, Laravel, Spring, Django, Rails, Next.js and GraphQL).
 
 ### Resumable scans, imports and Go plugins
 
@@ -400,6 +402,27 @@ loads Go plugins that export `FalxSources() []falx.Source` through the public
 Nuclei JSONL, Nmap XML (open services and vulnerability scripts), Burp issue XML
 and ZAP alert XML into the same graph so external findings are triaged,
 correlated and reported with native findings.
+
+### Behavioral and protocol fuzzing
+
+Full mode automatically runs `native/smartfuzz`, a mutation-based input
+fuzzer rather than a fixed checklist. It discovers query, form, JSON-property,
+duplicate-parameter, path-parameter and request-header injection points;
+calibrates each with a benign canary; mutates values and types; confirms
+anomalies on a repeat request;
+and shrinks server-error triggers to a minimal reproduction. It looks for
+SQL/NoSQL/command/template/path injection, blind timing differences, debug and
+stack-trace disclosure, type confusion, response anomalies and malformed-input
+5xx responses. OpenAPI query parameters are converted into concrete URLs and
+fuzzed automatically, response JSON fields are type-mutated, and GraphQL query
+arguments are tested for injection signatures. `native/servicefuzz` extends the
+same approach to non-HTTP and TLS network services.
+
+`native/servicefuzz` extends the same approach to non-HTTP network services:
+it compares malformed protocol payloads against a benign control connection and
+reports repeatable crash, hang and debug-disclosure behavior. All of this is
+automatic in full mode; no scan profile, authentication mode, approval gate or
+extra target information is required.
 
 ### Dashboard, trends, CI gate and remediation
 

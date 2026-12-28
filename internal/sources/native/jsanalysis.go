@@ -82,7 +82,27 @@ func (j *JSAnalysis) Collect(ctx context.Context, in graph.Entity, sink sources.
 	}
 
 	j.checkSourceMap(ctx, u, raw, body, self, sink)
+	j.checkDangerousSinks(body, sink, self)
 	return nil
+}
+
+var (
+	domSinkRe        = regexp.MustCompile(`(?i)(innerHTML|outerHTML|document\.write|eval\(|new Function|setTimeout\(|setInterval\()`)
+	userSourceRe     = regexp.MustCompile(`(?i)(location\.|URLSearchParams|document\.cookie|postMessage|window\.name)`)
+	protoPollutionRe = regexp.MustCompile(`(?i)(__proto__|prototype\[|constructor\[|Object\.assign\(|Object\.setPrototypeOf\()`)
+)
+
+func (j *JSAnalysis) checkDangerousSinks(body []byte, sink sources.Sink, self graph.Ref) {
+	text := string(body)
+	if sinkMatch := domSinkRe.FindString(text); sinkMatch != "" && userSourceRe.MatchString(text) {
+		sink.Fact(self, "finding", "low js-dangerous-sink "+sinkMatch, 0.5)
+		sink.Fact(self, "exposure", "js_dangerous_sink", 0.5)
+		sink.Fact(self, "evidence", "JavaScript contains DOM sink "+sinkMatch+" and a user-controlled source; review for DOM XSS", 0.5)
+	}
+	if protoPollutionRe.MatchString(text) {
+		sink.Fact(self, "finding", "medium js-prototype-pollution-sink", 0.45)
+		sink.Fact(self, "exposure", "prototype_pollution", 0.45)
+	}
 }
 
 // jsEndpointURL turns a root-relative path found in JavaScript into a URL on
@@ -139,6 +159,9 @@ func (j *JSAnalysis) checkSourceMap(ctx context.Context, u *url.URL, raw string,
 	if len(srcs) == 0 {
 		return
 	}
+	// The map often embeds original source in sourcesContent; mine it for the
+	// same secrets and hostnames as the bundle itself.
+	excavate(mapBody, self, self, u.Hostname(), sink)
 	sink.Entity(graph.TypeDocument, mapURL, mapURL)
 	sink.Fact(self, "finding", "medium exposed-sourcemap", 0.8)
 	sink.Fact(self, "exposure", "exposed_sourcemap", 0.8)

@@ -19,7 +19,7 @@ func TestWebSpecProbesOpenAPIJSONFieldsSafely(t *testing.T) {
 			_, _ = w.Write([]byte("home"))
 		case "/openapi.json":
 			_, _ = w.Write([]byte(`{"openapi":"3.0.0","info":{"title":"x"},"paths":{
-				"/search":{"post":{"requestBody":{"content":{"application/json":{"schema":{"type":"object","properties":{"query":{"type":"string"},"url":{"type":"string"}}}}}}}},
+				"/search":{"post":{"parameters":[{"name":"q","in":"query"}],"requestBody":{"content":{"application/json":{"schema":{"type":"object","properties":{"query":{"type":"string"},"url":{"type":"string"}}}}}}}},
 				"/delete":{"post":{"requestBody":{"content":{"application/json":{"schema":{"type":"object","properties":{"id":{"type":"string"}}}}}}}}
 			}}`))
 		case "/search":
@@ -65,6 +65,9 @@ func TestWebSpecProbesOpenAPIJSONFieldsSafely(t *testing.T) {
 	}
 	if deleteHits != 0 {
 		t.Errorf("non-safe OpenAPI operation must not be probed, hits=%d", deleteHits)
+	}
+	if !s.hasEntity(graph.TypeURL, srv.URL+"/search?q=test") {
+		t.Errorf("expected query parameter URL from OpenAPI, entities=%+v", s.entities)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -118,6 +119,7 @@ func (w *WebSpec) probeSpecs(ctx context.Context, base string, self graph.Ref, s
 			sink.Entity(graph.TypeURL, concrete, concrete)
 		}
 		w.probeSpecOperations(ctx, base, body, sink)
+		w.probeSpecQueryParameters(ctx, base, body, sink)
 		return
 	}
 }
@@ -165,7 +167,27 @@ func (w *WebSpec) probeSpecOperations(ctx context.Context, base string, specBody
 		}
 		lowerBase := strings.ToLower(string(baseResp))
 		xssFound, sqliFound, ssrfFound := false, false, false
+		typeFound := false
 		for _, field := range fields {
+			if !typeFound {
+				for _, variant := range jsonTypeVariants {
+					p := cloneJSONMap(payload)
+					p[field] = variant.value
+					body, status := w.jsonRequest(ctx, op.method, concrete, p)
+					if debugSignature(string(body)) && !debugSignature(string(baseResp)) {
+						sink.Fact(target, "finding", "high server-debug-trace "+field, 0.8)
+						sink.Fact(target, "exposure", "server_debug", 0.8)
+						typeFound = true
+						break
+					}
+					if status >= 500 && baseStatus < 500 {
+						sink.Fact(target, "finding", "medium type-confusion "+field, 0.75)
+						sink.Fact(target, "exposure", "type_confusion", 0.75)
+						typeFound = true
+						break
+					}
+				}
+			}
 			if !xssFound {
 				p := cloneJSONMap(payload)
 				p[field] = xssMarker
@@ -409,4 +431,75 @@ func (w *WebSpec) req(ctx context.Context, method, rawURL, reqBody string) ([]by
 	defer resp.Body.Close()
 	body := readBounded(resp.Body, 512<<10)
 	return body, resp.StatusCode
+}
+
+type specQueryParam struct {
+	Name string `json:"name"`
+	In   string `json:"in"`
+}
+
+// probeSpecQueryParameters turns OpenAPI query parameter declarations into
+// concrete URLs so the URL-level fuzzers exercise every documented input.
+func (w *WebSpec) probeSpecQueryParameters(ctx context.Context, base string, specBody []byte, sink sources.Sink) {
+	var doc struct {
+		Paths map[string]map[string]json.RawMessage `json:"paths"`
+	}
+	if json.Unmarshal(specBody, &doc) != nil {
+		return
+	}
+	paths := make([]string, 0, len(doc.Paths))
+	for p := range doc.Paths {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	emitted := 0
+	for _, path := range paths {
+		item := doc.Paths[path]
+		var pathParams []specQueryParam
+		if raw, ok := item["parameters"]; ok {
+			_ = json.Unmarshal(raw, &pathParams)
+		}
+		methods := make([]string, 0, len(item))
+		for m := range item {
+			if m != "parameters" {
+				methods = append(methods, m)
+			}
+		}
+		sort.Strings(methods)
+		for _, method := range methods {
+			params := append([]specQueryParam(nil), pathParams...)
+			var op struct {
+				Parameters []specQueryParam `json:"parameters"`
+			}
+			if json.Unmarshal(item[method], &op) == nil {
+				params = append(params, op.Parameters...)
+			}
+			concrete := concreteSpecURL(base, path)
+			if concrete == "" {
+				continue
+			}
+			u, err := url.Parse(concrete)
+			if err != nil {
+				continue
+			}
+			q := u.Query()
+			count := 0
+			for _, p := range params {
+				if !strings.EqualFold(p.In, "query") || strings.TrimSpace(p.Name) == "" {
+					continue
+				}
+				q.Set(p.Name, "test")
+				count++
+			}
+			if count == 0 {
+				continue
+			}
+			u.RawQuery = q.Encode()
+			sink.Entity(graph.TypeURL, u.String(), u.String())
+			emitted++
+			if emitted >= 100 {
+				return
+			}
+		}
+	}
 }
